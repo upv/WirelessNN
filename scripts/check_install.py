@@ -40,8 +40,11 @@ def main() -> int:
         try:
             mod = importlib.import_module(name)
             print(f"{name:11s} {getattr(mod, '__version__', '?')}")
-        except Exception:
+        except ModuleNotFoundError:
             print(f"{name:11s} not installed (optional: {used_by})")
+        except Exception as exc:  # installed, but a system library is missing
+            hint = " -> on macOS: brew install libomp" if "libomp" in str(exc) else ""
+            print(f"{name:11s} installed but does not load{hint} (optional: {used_by})")
     if not ok:
         return 1
 

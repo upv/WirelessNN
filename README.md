@@ -19,50 +19,9 @@ learned estimators and receivers can be compared on the same slots.
 - Tools for large campaigns, datasets for learned estimators and working-point
   prediction, and a physics test suite.
 
-## Results at a glance
-
-**Over the air.** On a 5G stand with two commercial UEs and a 2-antenna gNB, the best
-small neural channel estimators beat the gNB's own estimate by about 0.9 dB of fit SNR
-(median per slot), Channelformer by 0.84 dB and a well-tuned LMMSE by 0.6 dB. The
-42k-weight DenoiseNN matches the 300k-weight CHEA-XL, and both lead in simulation too.
-
-| Estimator | Weights | Simulation NMSE, 4x2 [dB] | Simulation BLER, loss vs perfect CSI, 4x2 [dB] | Over the air, gain vs gNB estimate [dB] |
-| --- | ---: | ---: | ---: | ---: |
-| `zoo_chea_xl` (CHEA-XL) | 302k | -16.29 | 0.67 | +0.88 to +0.97 |
-| `zoo_denoiserx` (EqDeepRx DenoiseNN) | 42k | **-16.60** | **0.65** | +0.87 to +0.97 |
-| `channelformer` | 192k | -15.33 | 0.73 | +0.82 to +0.93 |
-| `zoo_helena` (HELENA) | 133k | -15.16 | 0.71 | +0.76 to +0.85 |
-| `zoo_swift` (SwiftChannel) | 9.6k | -14.56 | 0.79 | +0.71 to +0.78 |
-| `zoo_chea` (CHEA) | 33k | -15.24 | 0.73 | +0.66 to +0.73 |
-| `lmmse_exp` (LMMSE, exponential prior) | 0 | -13.07 | 1.57 | +0.58 to +0.78 |
-| `ls_soft_window`, delay removed first | 0 | -12.25 | – | +0.35 to +0.76 |
-| `ls_lin` (LS + linear interpolation) | 0 | -4.52 | – | -0.07 to +0.07 |
-
-Simulation: validation NMSE on the 4x2 MIMO set (CDL-B/C/D, UMi, UMa, SNR -10 to 30 dB);
-LMMSE there uses a 300 ns prior and estimates the noise level from the slice itself.
-BLER: mean distance to perfect CSI of the SNR at 10 % BLER over 5 channels x 3 MCS at
-30 km/h (quick sweep, about ±0.3 dB; the LMMSE row there is the simulator's `lmmse_exp`,
-which knows the noise variance; – = not in that sweep;
-[table](experiments/ce_zoo/README.md#results-bler-working-points)).
-Over the air: models retrained for the stand's slot layout, range of the median gain
-over six UE sets, 1 layer, uplink SNR 16 to 21 dB. Channelformer, LMMSE and the soft window
-get the stand's mean delay (about -110 ns) removed first; the ce_zoo models were trained
-with random timing offsets and handle it themselves. With one receive antenna the gains are
-about half as large. Setup, method and the 1-RX numbers:
-[experiments/ce_zoo](experiments/ce_zoo/README.md#over-the-air-replay).
-
-![Mean SNR loss against perfect CSI, 4x2 MIMO campaign](docs/img/ce_loss_4x2.png)
-
-**Link level.** In a 4x2 MIMO campaign (68 PRB, rank 2, 45 scenarios) the Channelformer
-estimator loses 0.17 dB on average against perfect CSI on CDL channels, and the best
-classical estimators lose about 0.5–0.7 dB. On UMi/UMa every estimator loses 2–4 dB,
-most of it at 64QAM. A quick BLER sweep of the ce_zoo models on the same link (30 km/h,
-1 dB grid) puts all of them within 0.15 dB of each other: mean loss against perfect CSI
-0.65 dB for DenoiseNN and CHEA-XL, 0.73 dB for Channelformer, 1.57 dB for the simulator's
-`lmmse_exp` ([table](experiments/ce_zoo/README.md#results-bler-working-points)).
-Across 5000 random channel configurations the matched-prior LMMSE has the lowest median
-loss (0.6 dB) but misses the target in 16 % of them. These and other results, with
-setups and reproduction commands, are in [docs/RESULTS.md](docs/RESULTS.md).
+A few minutes from `git clone` to a first SNR sweep on a laptop CPU, most of it the
+PyTorch download; trained weights for every neural estimator are included. Headline
+numbers are in [Results at a glance](#results-at-a-glance).
 
 ## Quick start
 
@@ -114,8 +73,27 @@ python -m nr_ul_sim --quick --channel cdl-c --receivers lmmse,irc --estimators l
 python -m nr_ul_sim --help                       # all options
 ```
 
-`--quick` shrinks any command to an 8-PRB, few-second smoke run. Drop it and set
-`--num-prb`, `--snr-db=-20:30:2`, `--batch-size` and `--max-mc-iter` for real runs.
+`--quick` shrinks any command to a few-second smoke run (8 PRB, or 12 with
+`--ce-plugin`; an explicit `--num-prb` wins). Drop it and set `--num-prb`,
+`--snr-db=-20:30:2`, `--batch-size` and `--max-mc-iter` for real runs. Every run writes
+a JSON and figures to `--outdir` (default `results/`).
+
+### Try the neural estimators
+
+Channelformer and the five ce_zoo models ship with trained weights (4 gNB antennas x
+2 UE ports, DMRS type 1 with one additional position, at least 12 PRB). They load
+through `--ce-plugin` and then work like built-in estimators:
+
+```bash
+python -m nr_ul_sim --quick --channel cdl-c --rank 2 --num-rx-ant 4 --num-ue-ant 2 \
+    --receivers lmmse --estimators perfect,ls_lin,lmmse_exp,channelformer,zoo_denoiserx,zoo_chea_xl \
+    --ce-plugin experiments/channelformer/plugin.py --ce-plugin experiments/ce_zoo/plugin.py
+```
+
+A few seconds on a CPU; the coarse grid makes the working points rough. For a real comparison drop `--quick` and add
+`--num-prb 68 --snr-db -4:24:2` (minutes on a GPU, much longer on a CPU). Training them
+yourself: [experiments/channelformer](experiments/channelformer/README.md#reproduce),
+[experiments/ce_zoo](experiments/ce_zoo/README.md#reproduce).
 
 ## Next steps
 
@@ -125,9 +103,54 @@ python -m nr_ul_sim --help                       # all options
 | compare receivers under interference | `python examples/03_receivers_vs_interference.py` |
 | compare channel estimators (NMSE and working point) | `python examples/04_channel_estimators.py` |
 | build a channel → working-point dataset | `python examples/05_working_point_dataset.py`, [docs/DATASET.md](docs/DATASET.md) |
-| plug in your own channel estimator | [tutorial section 6](docs/TUTORIAL.md#6-channel-estimators), [experiments/channelformer](experiments/channelformer/README.md) |
+| plug in your own channel estimator | `python examples/06_custom_estimator.py` (30-line plugin in `examples/my_estimator_plugin.py`), [tutorial section 6](docs/TUTORIAL.md#6-channel-estimators) |
 | run full campaigns on a GPU | [tutorial sections 9–10](docs/TUTORIAL.md#9-random-channel-campaign) |
 | check the physics | `python -m pytest tests`, `python scripts/physics_checks.py --outdir physics_out` |
+
+## Results at a glance
+
+**Over the air.** On a 5G stand with two commercial UEs and a 2-antenna gNB, the best
+small neural channel estimators beat the gNB's own estimate by about 0.9 dB of fit SNR
+(median per slot), Channelformer by 0.84 dB and a well-tuned LMMSE by 0.6 dB. The
+42k-weight DenoiseNN matches the 300k-weight CHEA-XL, and both lead in simulation too.
+
+| Estimator | Weights | Simulation NMSE, 4x2 [dB] | Simulation BLER, loss vs perfect CSI, 4x2 [dB] | Over the air, gain vs gNB estimate [dB] |
+| --- | ---: | ---: | ---: | ---: |
+| `zoo_chea_xl` (CHEA-XL) | 302k | -16.29 | 0.67 | +0.88 to +0.97 |
+| `zoo_denoiserx` (EqDeepRx DenoiseNN) | 42k | **-16.60** | **0.65** | +0.87 to +0.97 |
+| `channelformer` | 192k | -15.33 | 0.73 | +0.82 to +0.93 |
+| `zoo_helena` (HELENA) | 133k | -15.16 | 0.71 | +0.76 to +0.85 |
+| `zoo_swift` (SwiftChannel) | 9.6k | -14.56 | 0.79 | +0.71 to +0.78 |
+| `zoo_chea` (CHEA) | 33k | -15.24 | 0.73 | +0.66 to +0.73 |
+| `lmmse_exp` (LMMSE, exponential prior) | 0 | -13.07 | 1.57 | +0.58 to +0.78 |
+| `ls_soft_window`, delay removed first | 0 | -12.25 | – | +0.35 to +0.76 |
+| `ls_lin` (LS + linear interpolation) | 0 | -4.52 | – | -0.07 to +0.07 |
+
+Simulation: validation NMSE on the 4x2 MIMO set (CDL-B/C/D, UMi, UMa, SNR -10 to 30 dB);
+LMMSE there uses a 300 ns prior and estimates the noise level from the slice itself.
+BLER: mean distance to perfect CSI of the SNR at 10 % BLER over 5 channels x 3 MCS at
+30 km/h (quick sweep, about ±0.3 dB; the LMMSE row there is the simulator's `lmmse_exp`,
+which knows the noise variance; – = not in that sweep;
+[table](experiments/ce_zoo/README.md#results-bler-working-points)).
+Over the air: models retrained for the stand's slot layout, range of the median gain
+over six UE sets, 1 layer, uplink SNR 16 to 21 dB. Channelformer, LMMSE and the soft window
+get the stand's mean delay (about -110 ns) removed first; the ce_zoo models were trained
+with random timing offsets and handle it themselves. With one receive antenna the gains are
+about half as large. Setup, method and the 1-RX numbers:
+[experiments/ce_zoo](experiments/ce_zoo/README.md#over-the-air-replay).
+
+![Mean SNR loss against perfect CSI, 4x2 MIMO campaign](docs/img/ce_loss_4x2.png)
+
+**Link level.** In a 4x2 MIMO campaign (68 PRB, rank 2, 45 scenarios) the Channelformer
+estimator loses 0.17 dB on average against perfect CSI on CDL channels, and the best
+classical estimators lose about 0.5–0.7 dB. On UMi/UMa every estimator loses 2–4 dB,
+most of it at 64QAM. A quick BLER sweep of the ce_zoo models on the same link (30 km/h,
+1 dB grid) puts all of them within 0.15 dB of each other: mean loss against perfect CSI
+0.65 dB for DenoiseNN and CHEA-XL, 0.73 dB for Channelformer, 1.57 dB for the simulator's
+`lmmse_exp` ([table](experiments/ce_zoo/README.md#results-bler-working-points)).
+Across 5000 random channel configurations the matched-prior LMMSE has the lowest median
+loss (0.6 dB) but misses the target in 16 % of them. These and other results, with
+setups and reproduction commands, are in [docs/RESULTS.md](docs/RESULTS.md).
 
 ## Documentation
 
@@ -144,7 +167,7 @@ python -m nr_ul_sim --help                       # all options
 
 ```text
 nr_ul_sim/      the simulator package (python -m nr_ul_sim, python -m nr_ul_sim.dataset)
-examples/       five numbered starter scripts, each runs on a CPU in minutes
+examples/       six numbered starter scripts, each runs on a CPU in minutes
 scripts/        setup and installation check, physics report, campaigns, dataset tools, training
 experiments/    self-contained studies: Channelformer 4x2 campaign, ce_zoo estimators, LS-denoising dataset
 models/         trained estimator weights (paper_ce) and regression benchmarks

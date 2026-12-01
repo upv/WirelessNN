@@ -14,6 +14,18 @@ cd "$(dirname "$0")/.."   # repository root
 PYTHON=${PYTHON:-python3}
 EXTRAS=${EXTRAS:-analysis,dev}
 
+if ! "$PYTHON" -c 'import sys; sys.exit(sys.version_info < (3, 10))' 2>/dev/null; then
+  echo "$PYTHON is $("$PYTHON" --version 2>&1); WirelessNN needs Python 3.10 or newer." >&2
+  for p in python3.13 python3.12 python3.11 python3.10; do
+    if command -v "$p" >/dev/null; then echo "Try: PYTHON=$p $0" >&2; break; fi
+  done
+  exit 1
+fi
+if [[ -x .venv/bin/python ]] && ! .venv/bin/python -c 'import sys; sys.exit(sys.version_info < (3, 10))'; then
+  echo ".venv was made with an older Python; remove it (rm -r .venv) and run this again." >&2
+  exit 1
+fi
+
 if [[ ! -x .venv/bin/python ]]; then
   echo "creating .venv with $($PYTHON --version)"
   "$PYTHON" -m venv .venv
