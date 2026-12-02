@@ -4,6 +4,19 @@ What changed in the code and the documentation, newest first. Campaign results a
 collected in [docs/RESULTS.md](docs/RESULTS.md); the current model limitations are in
 [docs/MODEL.md](docs/MODEL.md#known-limitations).
 
+## 2026-12-01 — easier first steps
+
+- The five ce_zoo checkpoints (4x2) ship in `experiments/ce_zoo/weights`, so `zoo_*`
+  estimators run straight after installation, like Channelformer.
+- `--quick` uses 12 PRB when `--ce-plugin` is given (Channelformer and ce_zoo need at
+  least 12) and keeps an explicit `--num-prb`.
+- `examples/06_custom_estimator.py` with `examples/my_estimator_plugin.py`: a complete,
+  runnable estimator plugin.
+- README: quick start first, a ready command for the neural estimators, results below.
+- `scripts/setup_env.sh` stops early on Python < 3.10 and names a newer interpreter;
+  `check_install.py` tells a missing lightgbm from one that lacks libomp (macOS).
+- `data/` and `runs/` (experiment training data and runs) are ignored by git.
+
 ## 2026-11-27 — ce_zoo estimators and over-the-air results
 
 - `experiments/ce_zoo`: five neural channel estimators from recent papers (CHEA,

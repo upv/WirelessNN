@@ -46,6 +46,7 @@ each paper are listed in the model docstrings in `models.py`; the main ones:
 | `run_all.sh` | trains all five in sequence and writes the summary |
 | `summarize.py` | markdown table against Channelformer and LS interpolation |
 | `plugin.py` | registers the `zoo_*` estimators |
+| `weights/` | the five trained 4x2 checkpoints from the table below (`<name>.pt`) |
 | `bler.py` | quick BLER sweep (working points) and the summary table |
 
 ## Reproduce
@@ -146,11 +147,16 @@ The capture and replay tools are not part of this repository.
 ## Use the estimators
 
 ```bash
-CE_ZOO_WEIGHTS=runs/zoo python -m nr_ul_sim --channel cdl-c --rank 2 --num-rx-ant 4 --num-ue-ant 2 \
+python -m nr_ul_sim --channel cdl-c --rank 2 --num-rx-ant 4 --num-ue-ant 2 \
     --receivers lmmse --estimators ls_lin,channelformer,zoo_denoiserx,zoo_chea \
     --ce-plugin experiments/channelformer/plugin.py --ce-plugin experiments/ce_zoo/plugin.py \
     --snr-db -4:24:2 --iot-db 0
 ```
+
+The checkpoints in `weights/` are the 4x2 models of the validation table below (68 PRB
+training data, DMRS symbols 2 and 11, any PRB count from 4). `CE_ZOO_WEIGHTS=<dir>` points
+the plugin at your own `runs/zoo` instead. The stand-layout and delay-window checkpoints
+are not shipped; `train.py` makes them as described above.
 
 ## Results (validation NMSE)
 

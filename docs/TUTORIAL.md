@@ -196,8 +196,10 @@ python -m nr_ul_sim --ce-plugin path/to/my_plugin.py --estimators ls_lin,a_mmse,
 The factory receives the PUSCH transmitter and the `SimConfig` and returns a callable
 `(y, no) -> (h_hat, err_var)` like the built-in estimators. Built-in names cannot be
 replaced.
-`experiments/channelformer/plugin.py` is a complete, trained example
-([README](../experiments/channelformer/README.md)).
+`python examples/06_custom_estimator.py` runs a complete 30-line plugin
+(`examples/my_estimator_plugin.py`) next to `ls_lin` and `lmmse_exp`;
+`experiments/channelformer/plugin.py` and `experiments/ce_zoo/plugin.py` are trained
+examples with shipped weights ([README](../experiments/channelformer/README.md)).
 
 With several estimators in one run, `perfect` is simply one more entry: the loss of an
 estimator is its working point minus the `perfect` one.
@@ -335,6 +337,10 @@ information gets a branch in `NRUplinkSimulator.detect`, as `irc` and `irc_real`
 | `FileNotFoundError … models/paper_ce/…pt` | a trained estimator was requested without its weights; run `scripts/training/train_paper_ce.py` or pass `--ce-model-dir` |
 | working point is `None` / "not reached" | the curve never crossed the target: widen `--snr-db`, or the receiver has an error floor |
 | simulation runs on the CPU on a GPU machine | `scripts/check_install.py` shows what PyTorch sees; usually a CPU-only PyTorch wheel |
+| `setup_env.sh`: "needs Python 3.10 or newer" | the default `python3` is older (macOS ships 3.9): `PYTHON=python3.12 scripts/setup_env.sh` |
+| lightgbm "installed but does not load" (macOS) | `brew install libomp`; only the working-point regressors need it |
+| "Channelformer needs a multiple of 4 PRB and at least 12 PRB" | Channelformer and ce_zoo need `--num-prb` ≥ 12 (`--quick` with `--ce-plugin` already uses 12) |
+| `no checkpoint for <name>` (ce_zoo) | `CE_ZOO_WEIGHTS` points to a folder without `<name>.pt`; unset it to use the shipped weights |
 | `-20:30:2` read as an option | write `--snr-db=-20:30:2` in scripts (the CLI itself accepts both forms) |
 
 Known limitations of the models are listed in

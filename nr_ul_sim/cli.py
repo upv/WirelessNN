@@ -88,7 +88,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--list", action="store_true",
                    help="Print the channels, modulations, receivers and estimators, then exit")
     p.add_argument("--quick", action="store_true",
-                   help="Tiny smoke run: 8 PRB, SNR -10/0/10 dB, no IoT, 2 slots per point")
+                   help="Tiny smoke run: SNR -10/0/10 dB, no IoT, 2 slots per point, 8 PRB "
+                        "(12 with --ce-plugin, as Channelformer and ce_zoo need; --num-prb wins)")
     p.add_argument("--outdir", default="results", help="Where the JSON and figures go")
     p.add_argument("--seed", type=int, default=42)
 
@@ -153,7 +154,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     g = p.add_argument_group("carrier and resource grid")
     g.add_argument("--carrier-ghz", type=float, default=3.5)
-    g.add_argument("--num-prb", type=int, default=68, help="Allocated PRBs (68 = 25 MHz at 30 kHz)")
+    g.add_argument("--num-prb", type=int, default=None, help="Allocated PRBs (default 68 = 25 MHz at 30 kHz)")
     g.add_argument("--fft-size", type=int, default=1024)
 
     g = p.add_argument_group(
@@ -237,7 +238,7 @@ def config_from_args(args: argparse.Namespace) -> SimConfig:
         ce_plugins=tuple(args.ce_plugin),
         incm_band_sc=args.incm_band_sc,
         carrier_frequency=args.carrier_ghz * 1e9,
-        num_prb=args.num_prb,
+        num_prb=68 if args.num_prb is None else args.num_prb,
         fft_size=args.fft_size,
         batch_size=args.batch_size,
         max_mc_iter=args.max_mc_iter,
@@ -248,7 +249,8 @@ def config_from_args(args: argparse.Namespace) -> SimConfig:
         seed=args.seed,
     )
     if args.quick:
-        cfg.num_prb = 8
+        if args.num_prb is None:
+            cfg.num_prb = 12 if args.ce_plugin else 8
         cfg.snr_db = [-10.0, 0.0, 10.0]
         cfg.iot_db = [0.0]
         cfg.batch_size = 1
