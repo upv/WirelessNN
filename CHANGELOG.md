@@ -9,8 +9,8 @@ collected in [docs/RESULTS.md](docs/RESULTS.md); the current model limitations a
 - `examples/07_debug_estimator.py ESTIMATOR`: runs one estimator (any `zoo_*`,
   `channelformer` or built-in name) on one small 4x2 batch and prints the tensors it
   receives and returns, the network input and output, and the NMSE per layer and per
-  OFDM symbol; `--break process` / `--break end` open pdb inside the plugin or after the
-  run. Linked from the README's next steps, the tutorial and the ce_zoo README.
+  OFDM symbol; `--break process` / `model` / `end` open pdb inside the plugin, inside
+  the network's `forward`, or after the run. Linked from the README's next steps, the tutorial and the ce_zoo README.
 
 ## 2026-12-01 — easier first steps
 

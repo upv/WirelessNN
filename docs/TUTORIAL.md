@@ -206,8 +206,8 @@ on one small batch of slots and prints the shapes and power of the despread DMRS
 it receives, the network input and output and the final estimate, with the NMSE per
 layer and per OFDM symbol. Any estimator name works; the zoo and Channelformer plugins
 load automatically. `--break process` opens pdb on the first line of the plugin's
-`process()`, where `s` steps into the network's `forward`; `--break end` opens it after
-the run with every captured tensor in scope.
+`process()`, `--break model` on the first line of the network's `forward` (e.g.
+`CHEA.forward`), `--break end` after the run with every captured tensor in scope.
 
 With several estimators in one run, `perfect` is simply one more entry: the loss of an
 estimator is its working point minus the `perfect` one.
