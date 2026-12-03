@@ -34,6 +34,13 @@ def scenario(rng):
     return ch, ds, float(rng.choice(SPEEDS))
 
 
+def dmrs_layout(args, dmrs_syms) -> dict:
+    """DMRS/grid layout the data (and a model trained on it) belongs to."""
+    return {"mapping_type": args.mapping_type, "num_symbols": args.num_symbols,
+            "dmrs_additional_position": args.dmrs_addpos,
+            "dmrs_symbols": [int(i) for i in dmrs_syms]}
+
+
 def make_split(out: Path, name: str, n_slots: int, args, seed: int):
     rng = np.random.default_rng(seed)
     blks, tgts, snrs, meta = [], [], [], []
@@ -50,6 +57,9 @@ def make_split(out: Path, name: str, n_slots: int, args, seed: int):
                         seed=int(rng.integers(1 << 30)))
         sim = NRUplinkSimulator(cfg)
         est = BlockEstimator(*estimator_args(sim.transmitter))
+        layout_file = out / "layout.json"
+        if not layout_file.exists():
+            layout_file.write_text(json.dumps(dmrs_layout(args, est.dmrs_syms)))
         n_chunk = min(args.chunk_slots, n_slots - done)
         for _ in range(0, n_chunk, args.batch):
             snr = float(rng.uniform(args.snr_lo, args.snr_hi))

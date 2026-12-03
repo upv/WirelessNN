@@ -31,8 +31,12 @@ class ChannelformerEstimator(BlockEstimator):
         self.net.load_state_dict(state["state_dict"])
         self.net.eval()
         self.err_table = ErrVarTable(state["errvar_snr_db"], state["errvar_mse"])
-        if len(self.dmrs_syms) != 2:
-            raise ValueError("Channelformer is trained for 2 DMRS symbols (additional position 1)")
+        layout = state.get("layout")
+        if layout is not None and list(layout["dmrs_symbols"]) != [int(i) for i in self.dmrs_syms]:
+            raise ValueError(f"Channelformer {path.name} is trained for DMRS symbols {layout['dmrs_symbols']}, "
+                             f"this grid has {[int(i) for i in self.dmrs_syms]}")
+        if len(self.dmrs_syms) != self.net.n_heads:
+            raise ValueError(f"Channelformer {path.name} is trained for {self.net.n_heads} DMRS symbols")
         if set(self.comb.ravel().tolist()) != {0}:
             warnings.warn("Channelformer was trained on CDM group 0 only")
 

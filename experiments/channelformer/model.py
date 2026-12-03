@@ -16,6 +16,9 @@ Layer by layer (paper Sec. IV; dims not given in the paper are marked *):
            pre-network conv 2x2 (1->5) GELU(tanh) conv 2x2 (5->1), add, LayerNorm.
   decoder  conv 5x5 (1->12); 3 residual blocks conv5x5-ReLU-conv5x5 + skip + LN*;
            FC 72 -> 14*144 along the pilot axis per channel; conv 5x5 (12->1).
+  DMRS layout: n_tok = num_DMRS x 36 and n_heads = num_DMRS (one head per DMRS
+           symbol), out_sym = PUSCH symbols; the defaults are the paper's 2-DMRS /
+           14-symbol layout (the stand layout has 3 DMRS at 0/5/10 and 13 symbols).
   loss     Huber(delta=1); Adam lr 2e-3, halved every 50 epochs, 100 epochs,
            batch 128, L2 1e-7.
 """

@@ -17,6 +17,7 @@ the 14 built-in estimators on a 4 gNB antenna x 2 UE port (rank 2) PUSCH link.
 | `run_campaign.py` | BLER/throughput and CE NMSE of all estimators |
 | `summarize.py` | report.md, summary.json and plots from a campaign folder |
 | `weights/channelformer_4x2.pt` | trained checkpoint used for the results below |
+| `weights/channelformer_stand_2x2.pt` | checkpoint for the 2-RX stand layout (see below) |
 | `results/mimo4x2_20261116/` | campaign output: one JSON per scenario, report, plots |
 
 ## Use the estimator
@@ -30,6 +31,35 @@ python -m nr_ul_sim --channel cdl-c --rank 2 --num-rx-ant 4 --num-ue-ant 2 \
 The checkpoint path can be overridden with `CHANNELFORMER_CKPT`. The model needs a
 multiple of 4 PRB (at least 12), DMRS type 1 with one additional position, and was
 trained for CDM group 0 (DMRS ports 0 and 1).
+
+## Other slot layouts
+
+`gen_data.py` takes the grid (`--rx-ant`, `--prb`, `--fft-size`, `--carrier-freq`,
+`--mapping-type`, `--num-symbols`, `--dmrs-addpos`) and writes it to `layout.json`.
+`train.py` sizes the network from the data (36 tokens and one attention head per DMRS
+symbol, one output row per PUSCH symbol) and stores the layout in the checkpoint; the
+plugin refuses a grid with other DMRS symbols. `run_campaign.py` takes the same grid
+options.
+
+`weights/channelformer_stand_2x2.pt` is trained on a 2x2 rank-2 stand layout: 24 PRB,
+FFT 512, 3.6 GHz, PUSCH mapping type B, 13 symbols, DMRS at 0/5/10 (108 tokens, 3 heads,
+192k parameters; validation NMSE -16.33 dB, 15 min training):
+
+```bash
+export PYTHONPATH=.:experiments/channelformer
+L="--rx-ant 2 --prb 24 --fft-size 512 --carrier-freq 3.6e9 --mapping-type B --num-symbols 13 --dmrs-addpos 2"
+python experiments/channelformer/gen_data.py --out data/stand_r2 $L --ue-ant 2 --rank 2 \
+    --slots 24000 --val-slots 2400 --chunk-slots 32 --batch 4
+python experiments/channelformer/train.py --data data/stand_r2 --out runs/cf_stand_2x2 \
+    --epochs 25 --drop-every 12 --windows-per-slice 8
+CHANNELFORMER_CKPT=runs/cf_stand_2x2/channelformer.pt python experiments/channelformer/run_campaign.py \
+    --out results/stand_cmp $L --ue-ant 2 --rank 2 --channels cdl-b,cdl-c --speeds 3,30 \
+    --modulations qam16 --estimators perfect,ls_lin,lmmse_exp,ls_soft_window,channelformer
+```
+
+This checkpoint has no timing-offset training; on over-the-air captures it needs the
+receiver's mean delay removed first (the ce_zoo stand models learn it, see
+[ce_zoo](../ce_zoo/README.md)).
 
 ## Adaptation to NR PUSCH
 

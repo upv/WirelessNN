@@ -87,7 +87,11 @@ def main():
     tr_blk, tr_tgt, _ = load(args.data, "train")
     va_blk, va_tgt, va_snr = load(args.data, "val")
     print(f"train slices {len(tr_blk)}, val slices {len(va_blk)}, device {dev}", flush=True)
-    net = Channelformer().to(dev)
+    nd, n_sym = tr_blk.shape[1], tr_tgt.shape[1]
+    lf = args.data / "layout.json"
+    layout = json.loads(lf.read_text()) if lf.exists() else None
+    print(f"{nd} DMRS symbols, {n_sym} output symbols, layout {layout}", flush=True)
+    net = Channelformer(n_tok=nd * WIN_BLOCKS, n_heads=nd, out_sym=n_sym).to(dev)
     print("parameters", sum(p.numel() for p in net.parameters()), flush=True)
     opt = torch.optim.Adam(net.parameters(), lr=args.lr, weight_decay=args.l2)
     sched = torch.optim.lr_scheduler.StepLR(opt, args.drop_every, 0.5)
@@ -117,8 +121,8 @@ def main():
             best = overall
             torch.save({"config": net.config, "state_dict": net.state_dict(),
                         "errvar_snr_db": centres.tolist(), "errvar_mse": mse,
-                        "val_nmse_db_by_snr": nmse, "val_nmse_db": overall, "epoch": ep + 1,
-                        "args": {k: str(v) for k, v in vars(args).items()}},
+                        "layout": layout, "val_nmse_db_by_snr": nmse, "val_nmse_db": overall,
+                        "epoch": ep + 1, "args": {k: str(v) for k, v in vars(args).items()}},
                        args.out / "channelformer.pt")
         (args.out / "log.json").write_text(json.dumps(log, indent=1))
         if time.time() - t0 > args.max_hours * 3600:

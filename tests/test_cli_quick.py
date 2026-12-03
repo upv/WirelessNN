@@ -26,3 +26,10 @@ def test_quick_keeps_explicit_prb():
 
 def test_default_68_prb():
     assert cfg().num_prb == 68
+
+
+def test_slot_layout_options():
+    c = cfg("--mapping-type", "B", "--num-ofdm-symbols", "13", "--dmrs-additional-position", "2")
+    assert (c.mapping_type, c.num_ofdm_symbols, c.dmrs_additional_position) == ("B", 13, 2)
+    d = cfg()
+    assert (d.mapping_type, d.num_ofdm_symbols, d.dmrs_additional_position) == ("A", 14, 1)
