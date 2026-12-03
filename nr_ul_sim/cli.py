@@ -156,6 +156,10 @@ def build_parser() -> argparse.ArgumentParser:
     g.add_argument("--carrier-ghz", type=float, default=3.5)
     g.add_argument("--num-prb", type=int, default=None, help="Allocated PRBs (default 68 = 25 MHz at 30 kHz)")
     g.add_argument("--fft-size", type=int, default=1024)
+    g.add_argument("--mapping-type", choices=("A", "B"), default="A", help="PUSCH mapping type")
+    g.add_argument("--num-ofdm-symbols", type=int, default=14, help="PUSCH symbols per slot")
+    g.add_argument("--dmrs-additional-position", type=int, default=1, choices=(0, 1, 2, 3),
+                   help="DMRS additional position (number of extra DMRS symbols)")
 
     g = p.add_argument_group(
         "Monte Carlo",
@@ -240,6 +244,9 @@ def config_from_args(args: argparse.Namespace) -> SimConfig:
         carrier_frequency=args.carrier_ghz * 1e9,
         num_prb=68 if args.num_prb is None else args.num_prb,
         fft_size=args.fft_size,
+        mapping_type=args.mapping_type,
+        num_ofdm_symbols=args.num_ofdm_symbols,
+        dmrs_additional_position=args.dmrs_additional_position,
         batch_size=args.batch_size,
         max_mc_iter=args.max_mc_iter,
         num_target_bit_errors=args.num_target_bit_errors,

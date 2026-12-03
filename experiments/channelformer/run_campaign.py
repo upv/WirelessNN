@@ -51,11 +51,13 @@ def provenance(repo: Path) -> dict:
 
 def base_cfg(args, ch, speed, mod, ests, snr=None):
     return SimConfig(
-        channel=ch, speed_kmh=speed, num_ue=1, num_rx_ant=4, num_ue_ant=2, num_layers=2,
+        channel=ch, speed_kmh=speed, num_ue=1, num_rx_ant=args.rx_ant, num_ue_ant=args.ue_ant,
+        num_layers=args.rank,
         snr_db=args.snr if snr is None else snr, iot_db=[0.0], num_interferers=0, modulation=mod,
         receivers=(args.receiver,), channel_estimators=ests, ce_plugins=(PLUGIN,),
-        num_prb=68, subcarrier_spacing_khz=30.0, carrier_frequency=3.5e9, fft_size=1024,
-        dmrs_additional_position=1, batch_size=args.batch, max_mc_iter=args.max_iter,
+        num_prb=args.prb, subcarrier_spacing_khz=30.0, carrier_frequency=args.carrier_freq,
+        fft_size=args.fft_size, mapping_type=args.mapping_type, num_ofdm_symbols=args.num_symbols,
+        dmrs_additional_position=args.dmrs_addpos, batch_size=args.batch, max_mc_iter=args.max_iter,
         num_target_bit_errors=args.bit_errors, num_target_block_errors=args.block_errors,
         seed=args.seed)
 
@@ -100,6 +102,15 @@ def main():
     ap.add_argument("--block-errors", type=int, default=100)
     ap.add_argument("--nmse-slots", type=int, default=64)
     ap.add_argument("--seed", type=int, default=42)
+    ap.add_argument("--rx-ant", type=int, default=4)
+    ap.add_argument("--ue-ant", type=int, default=2)
+    ap.add_argument("--rank", type=int, default=2)
+    ap.add_argument("--prb", type=int, default=68)
+    ap.add_argument("--fft-size", type=int, default=1024)
+    ap.add_argument("--carrier-freq", type=float, default=3.5e9)
+    ap.add_argument("--mapping-type", choices=("A", "B"), default="A")
+    ap.add_argument("--num-symbols", type=int, default=14, help="PUSCH symbols per slot")
+    ap.add_argument("--dmrs-addpos", type=int, default=1, help="DMRS additional position")
     ap.add_argument("--dry-run", action="store_true", help="one SNR point per scenario, for timing")
     args = ap.parse_args()
     args.snr = parse_csv_floats(args.snr)

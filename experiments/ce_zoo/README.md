@@ -44,9 +44,13 @@ each paper are listed in the model docstrings in `models.py`; the main ones:
 | `models.py` | the five networks and the shared input/output conventions |
 | `train.py` | training on `experiments/channelformer/gen_data.py` output |
 | `run_all.sh` | trains all five in sequence and writes the summary |
+| `run_windows.sh` | evaluates the zero-parameter baselines (windows, LMMSE) for the plugin |
+| `run_stand.sh` | data and training for the 2-RX stand layout (below) |
+| `win_derot_val.py` | delay windows with and without mean-delay removal, in simulation |
 | `summarize.py` | markdown table against Channelformer and LS interpolation |
 | `plugin.py` | registers the `zoo_*` estimators |
-| `weights/` | the five trained 4x2 checkpoints from the table below (`<name>.pt`) |
+| `weights/` | 4x2 checkpoints from the table below (`<name>.pt`): the five networks plus the window and LMMSE baselines |
+| `weights_stand/` | the same for the stand layout (13 symbols, DMRS 0/5/10), trained with timing offsets |
 | `bler.py` | quick BLER sweep (working points) and the summary table |
 
 ## Reproduce
@@ -72,6 +76,8 @@ validation data with random offsets.
 
 Example: a 2-RX stand layout (24 PRB, PUSCH mapping type B, 13 symbols, DMRS at 0/5/10),
 rank-2 plus 1-layer data:
+
+`bash experiments/ce_zoo/run_stand.sh data/stand runs/zoo_stand` does all of it. By hand:
 
 ```bash
 export PYTHONPATH=.:experiments/channelformer:experiments/ce_zoo
@@ -154,9 +160,21 @@ python -m nr_ul_sim --channel cdl-c --rank 2 --num-rx-ant 4 --num-ue-ant 2 \
 ```
 
 The checkpoints in `weights/` are the 4x2 models of the validation table below (68 PRB
-training data, DMRS symbols 2 and 11, any PRB count from 4). `CE_ZOO_WEIGHTS=<dir>` points
-the plugin at your own `runs/zoo` instead. The stand-layout and delay-window checkpoints
-are not shipped; `train.py` makes them as described above.
+training data, DMRS symbols 2 and 11, any PRB count from 4); `zoo_hard_window`,
+`zoo_soft_window` and `zoo_lmmse_exp` have no weights, their files hold the configuration
+and the error-variance table. `weights_stand/` holds the stand-layout models of the table
+above (PUSCH mapping type B, 13 symbols, DMRS 0/5/10, any PRB count from 2):
+
+```bash
+CE_ZOO_WEIGHTS=experiments/ce_zoo/weights_stand python -m nr_ul_sim --channel cdl-c --rank 1 \
+    --num-rx-ant 2 --num-ue-ant 1 --num-prb 24 --fft-size 512 --carrier-ghz 3.6 \
+    --mapping-type B --num-ofdm-symbols 13 --dmrs-additional-position 2 \
+    --receivers lmmse --estimators ls_lin,zoo_chea_xl,zoo_denoiserx \
+    --ce-plugin experiments/ce_zoo/plugin.py --snr-db 0:20:5 --iot-db 0
+```
+
+A model refuses to run on a grid whose DMRS symbols differ from its training data.
+`CE_ZOO_WEIGHTS=<dir>` also points the plugin at your own `runs/zoo`.
 
 ## Results (validation NMSE)
 
