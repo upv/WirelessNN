@@ -176,6 +176,13 @@ CE_ZOO_WEIGHTS=experiments/ce_zoo/weights_stand python -m nr_ul_sim --channel cd
 A model refuses to run on a grid whose DMRS symbols differ from its training data.
 `CE_ZOO_WEIGHTS=<dir>` also points the plugin at your own `runs/zoo`.
 
+To step through one model on a single slot, with the tensors it sees and its NMSE:
+
+```bash
+python examples/07_debug_estimator.py zoo_chea                  # shapes, NMSE per layer and symbol
+python examples/07_debug_estimator.py zoo_chea --break process  # pdb in ZooEstimator.process
+```
+
 ## Results (validation NMSE)
 
 Whole-band NMSE on the Channelformer validation split (1 200 slots, 9 600 slices; CDL-B/C/D,

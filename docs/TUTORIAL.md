@@ -201,6 +201,14 @@ replaced.
 `experiments/channelformer/plugin.py` and `experiments/ce_zoo/plugin.py` are trained
 examples with shipped weights ([README](../experiments/channelformer/README.md)).
 
+To look inside one estimator, `python examples/07_debug_estimator.py zoo_chea` runs it
+on one small batch of slots and prints the shapes and power of the despread DMRS blocks
+it receives, the network input and output and the final estimate, with the NMSE per
+layer and per OFDM symbol. Any estimator name works; the zoo and Channelformer plugins
+load automatically. `--break process` opens pdb on the first line of the plugin's
+`process()`, where `s` steps into the network's `forward`; `--break end` opens it after
+the run with every captured tensor in scope.
+
 With several estimators in one run, `perfect` is simply one more entry: the loss of an
 estimator is its working point minus the `perfect` one.
 
