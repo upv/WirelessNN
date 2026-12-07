@@ -149,7 +149,7 @@ changing the package; see [tutorial section 6](TUTORIAL.md#6-channel-estimators)
   interference (working point offset +2.6 dB at IoT 15–20 dB); a working-point model
   needs `iot_db` as a separate input.
 - **Legacy working-point datasets.** Datasets built by `nr_ul_sim.dataset` before
-  `dataset_version` existed (2026-10-25), including the ones tracked under `dataset/`,
+  `dataset_version` existed (2026-10-25), including the 8-PRB development datasets,
   use the legacy frozen-channel power convention: unit power per *layer* and
   interference scaled per interferer *stream*. For rank 2 or more than one interferer
   stream their SNR and IoT differ from the sweeps. New datasets use the simulator's

@@ -4,6 +4,14 @@ What changed in the code and the documentation, newest first. Campaign results a
 collected in [docs/RESULTS.md](docs/RESULTS.md); the current model limitations are in
 [docs/MODEL.md](docs/MODEL.md#known-limitations).
 
+## 2026-12-07 — cleanup and licence
+
+- Apache License 2.0 (`LICENSE`, `license` in `pyproject.toml`).
+- Removed the 8-PRB development datasets under `dataset/`, the September figures in
+  `results/` and `notebooks/data_check.ipynb`, which read them. They stay in Git history;
+  [docs/DATASET.md](docs/DATASET.md#earlier-datasets) says where. `dataset/` and
+  `results/` are now ignored output directories.
+
 ## 2026-12-03 — debugging an estimator
 
 - `examples/07_debug_estimator.py ESTIMATOR`: runs one estimator (any `zoo_*`,

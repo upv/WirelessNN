@@ -174,7 +174,6 @@ experiments/    self-contained studies: Channelformer 4x2 campaign, ce_zoo estim
 models/         trained estimator weights (paper_ce) and regression benchmarks
 tests/          pytest suite (python -m pytest tests)
 docs/           tutorial, model reference, architecture, dataset, results
-dataset/        metadata of datasets built during development (tensors are not in Git)
 ```
 
 ## Python API
@@ -207,6 +206,10 @@ hardware receiver. `irc` uses the perfect interference covariance by default; us
 `irc_real` or `--iot-cov residual` for a measured one. Learned estimators in
 `models/paper_ce` were trained on UMa only. See
 [docs/MODEL.md](docs/MODEL.md#known-limitations) for the full list.
+
+## License
+
+Apache License 2.0, see [LICENSE](LICENSE).
 
 ## Author
 
