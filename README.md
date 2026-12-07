@@ -105,6 +105,7 @@ yourself: [experiments/channelformer](experiments/channelformer/README.md#reprod
 | build a channel → working-point dataset | `python examples/05_working_point_dataset.py`, [docs/DATASET.md](docs/DATASET.md) |
 | plug in your own channel estimator | `python examples/06_custom_estimator.py` (30-line plugin in `examples/my_estimator_plugin.py`), [tutorial section 6](docs/TUTORIAL.md#6-channel-estimators) |
 | step through a neural estimator (tensors in and out, NMSE, pdb) | `python examples/07_debug_estimator.py zoo_chea` (any `zoo_*`, `channelformer` or built-in name; `--break model` stops inside the network's `forward`) |
+| the same in VS Code | open the folder, Run and Debug → "Debug an estimator (pick from list)" → F5 ([tutorial](docs/TUTORIAL.md#6-channel-estimators)) |
 | run full campaigns on a GPU | [tutorial sections 9–10](docs/TUTORIAL.md#9-random-channel-campaign) |
 | check the physics | `python -m pytest tests`, `python scripts/physics_checks.py --outdir physics_out` |
 

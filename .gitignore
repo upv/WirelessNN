@@ -22,6 +22,7 @@ dataset/
 !models/**/*.npz
 *.json
 !**/meta.json
+!.vscode/*.json
 !**/dataset_config.json
 !models/**/*.json
 !nr_ul_sim/**

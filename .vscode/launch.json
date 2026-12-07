@@ -1,0 +1,83 @@
+{
+  // Run and Debug panel (Cmd/Ctrl+Shift+D): pick a configuration, press F5.
+  // Breakpoints: experiments/ce_zoo/plugin.py process(), experiments/ce_zoo/models.py forward(),
+  // experiments/channelformer/plugin.py / model.py, or anywhere in nr_ul_sim/.
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "Debug an estimator (pick from list)",
+      "type": "debugpy",
+      "request": "launch",
+      "program": "${workspaceFolder}/examples/07_debug_estimator.py",
+      "args": ["${input:estimator}", "--snr", "${input:snr}", "--channel", "${input:channel}"],
+      "cwd": "${workspaceFolder}",
+      "console": "integratedTerminal",
+      "justMyCode": true
+    },
+    {
+      "name": "Debug an estimator, step into torch/Sionna",
+      "type": "debugpy",
+      "request": "launch",
+      "program": "${workspaceFolder}/examples/07_debug_estimator.py",
+      "args": ["${input:estimator}", "--snr", "${input:snr}", "--channel", "${input:channel}"],
+      "cwd": "${workspaceFolder}",
+      "console": "integratedTerminal",
+      "justMyCode": false
+    },
+    {
+      "name": "Run the open file",
+      "type": "debugpy",
+      "request": "launch",
+      "program": "${file}",
+      "cwd": "${workspaceFolder}",
+      "console": "integratedTerminal",
+      "justMyCode": true
+    },
+    {
+      "name": "Simulator CLI: quick run with ce_zoo and Channelformer",
+      "type": "debugpy",
+      "request": "launch",
+      "module": "nr_ul_sim",
+      "args": ["--quick", "--channel", "cdl-c", "--rank", "2", "--num-rx-ant", "4", "--num-ue-ant", "2",
+               "--receivers", "lmmse", "--estimators", "perfect,ls_lin,lmmse_exp,channelformer,zoo_chea",
+               "--ce-plugin", "experiments/channelformer/plugin.py", "--ce-plugin", "experiments/ce_zoo/plugin.py"],
+      "cwd": "${workspaceFolder}",
+      "console": "integratedTerminal",
+      "justMyCode": true
+    },
+    {
+      "name": "Tests: the open test file",
+      "type": "debugpy",
+      "request": "launch",
+      "module": "pytest",
+      "args": ["${file}", "-q", "-x"],
+      "cwd": "${workspaceFolder}",
+      "console": "integratedTerminal",
+      "justMyCode": false
+    }
+  ],
+  "inputs": [
+    {
+      "id": "estimator",
+      "type": "pickString",
+      "description": "Channel estimator",
+      "options": ["zoo_chea", "zoo_chea_xl", "zoo_helena", "zoo_swift", "zoo_denoiserx",
+                  "zoo_soft_window", "zoo_hard_window", "channelformer", "lmmse_exp", "ls_lin"],
+      "default": "zoo_chea"
+    },
+    {
+      "id": "snr",
+      "type": "pickString",
+      "description": "SNR [dB]",
+      "options": ["0", "6", "12", "20"],
+      "default": "12"
+    },
+    {
+      "id": "channel",
+      "type": "pickString",
+      "description": "Channel model",
+      "options": ["cdl-b", "cdl-c", "cdl-d", "umi", "uma"],
+      "default": "cdl-c"
+    }
+  ]
+}
