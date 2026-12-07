@@ -181,6 +181,7 @@ To step through one model on a single slot, with the tensors it sees and its NMS
 ```bash
 python examples/07_debug_estimator.py zoo_chea                  # shapes, NMSE per layer and symbol
 python examples/07_debug_estimator.py zoo_chea --break process  # pdb in ZooEstimator.process
+python examples/07_debug_estimator.py zoo_chea --break model    # pdb in CHEA.forward
 ```
 
 ## Results (validation NMSE)

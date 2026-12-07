@@ -9,13 +9,15 @@ next to `ls_lin`, per layer and per OFDM symbol. A few seconds on a CPU.
     python examples/07_debug_estimator.py zoo_denoiserx --snr 0
     python examples/07_debug_estimator.py channelformer --channel umi
     python examples/07_debug_estimator.py zoo_chea --break process   # pdb inside the plugin
+    python examples/07_debug_estimator.py zoo_chea --break model     # pdb inside CHEA.forward
     python examples/07_debug_estimator.py zoo_chea --break end       # pdb with every tensor
 
 ESTIMATOR is any name from `python -m nr_ul_sim --list`; the plugin for zoo_* and
 channelformer is loaded automatically. With `--break process` the debugger stops on the
 first line of the estimator's `process(h_blk, var)` (experiments/ce_zoo/plugin.py for
-zoo_*): `n` steps over lines, `s` steps into the network's `forward` (e.g. CHEA.forward
-in experiments/ce_zoo/models.py), `c` continues. With `--break end` it stops after the
+zoo_*): `n` steps over lines, `s` steps into calls, `c` continues. With `--break model`
+it stops on the first line of the network's own `forward` during inference (e.g.
+CHEA.forward in experiments/ce_zoo/models.py). With `--break end` it stops after the
 run with `slot`, `est`, `net` and `cap` (the captured tensors) in scope. In an IDE, set
 breakpoints in those files and run this script under the debugger instead.
 """
@@ -44,7 +46,7 @@ ap.add_argument("--snr", type=float, default=12.0, help="SNR in dB (default 12)"
 ap.add_argument("--slots", type=int, default=4, help="slots in the batch (default 4)")
 ap.add_argument("--num-prb", type=int, default=12, help="PRBs (default 12, the minimum for the neural models)")
 ap.add_argument("--seed", type=int, default=1)
-ap.add_argument("--break", dest="brk", choices=("process", "end"), help="drop into pdb (see above)")
+ap.add_argument("--break", dest="brk", choices=("process", "model", "end"), help="drop into pdb (see above)")
 args = ap.parse_args()
 
 name = args.estimator
@@ -94,6 +96,16 @@ if isinstance(net, torch.nn.Module):  # record the network's own input and outpu
         cap.setdefault("net_out", output.detach())
 
     net.register_forward_hook(hook)
+
+    if args.brk == "model":  # stop on the first line of the network's forward(), once
+        fwd = type(net).forward
+
+        def forward(x, *rest):
+            del net.forward  # later calls run normally
+            print(f"\n[pdb] {type(net).__name__}.forward, x {tuple(x.shape)}; 'n' next line, 'c' continues")
+            return pdb.Pdb().runcall(fwd, net, x, *rest)
+
+        net.forward = forward
 
 slot = sim.generate_slot(args.slots, args.snr, 0.0)  # batch of slots, no interference
 sim.estimate_csi(slot)  # every estimator runs here

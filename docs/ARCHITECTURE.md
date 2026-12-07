@@ -20,10 +20,9 @@ scripts/
 tests/                pytest suite (physics, estimators, searches, dataset, CLI)
 docs/                 TUTORIAL.md, MODEL.md, ARCHITECTURE.md, DATASET.md, RESULTS.md
 experiments/          self-contained studies (channelformer, ce_denoising), each with a README
-notebooks/            scratch notebooks
-dataset/              tracked metadata of generated datasets (tensors are not in git)
+dataset/              generated datasets (ignored by git)
 models/               trained estimators (paper_ce), ridge baseline, regressor benchmarks
-results/              default output directory (only figures are tracked)
+results/              default output directory (ignored by git)
 ```
 
 Scripts and examples add the repository root to `sys.path` themselves, so they run

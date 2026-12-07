@@ -4,23 +4,21 @@ What changed in the code and the documentation, newest first. Campaign results a
 collected in [docs/RESULTS.md](docs/RESULTS.md); the current model limitations are in
 [docs/MODEL.md](docs/MODEL.md#known-limitations).
 
-## 2026-12-07 — up to 64 gNB antennas
+## 2026-12-07 — cleanup and licence
 
-- `--num-rx-ant` / `num_rx_ant` accept 16, 32 and 64: dual-polarised cross panels of
-  2x4, 4x4 and 4x8 elements (64 = the usual 64T64R gNB).
-- `lmmse_ce` and `lmmse_exp` run over groups of two receive antennas, which gives the same
-  estimate (their prior is time x frequency only) and keeps memory bounded at 64 antennas.
-- `tests/test_many_antennas.py`: port counts, 64-antenna channel and detection, the
-  ~12 dB combining gain of 64 over 4 antennas, chunked LMMSE equal to one pass.
-- The shipped Channelformer and ce_zoo weights are trained for 4 gNB antennas.
+- Apache License 2.0 (`LICENSE`, `license` in `pyproject.toml`).
+- Removed the 8-PRB development datasets under `dataset/`, the September figures in
+  `results/` and `notebooks/data_check.ipynb`, which read them. They stay in Git history;
+  [docs/DATASET.md](docs/DATASET.md#earlier-datasets) says where. `dataset/` and
+  `results/` are now ignored output directories.
 
 ## 2026-12-03 — debugging an estimator
 
 - `examples/07_debug_estimator.py ESTIMATOR`: runs one estimator (any `zoo_*`,
   `channelformer` or built-in name) on one small 4x2 batch and prints the tensors it
   receives and returns, the network input and output, and the NMSE per layer and per
-  OFDM symbol; `--break process` / `--break end` open pdb inside the plugin or after the
-  run. Linked from the README's next steps, the tutorial and the ce_zoo README.
+  OFDM symbol; `--break process` / `model` / `end` open pdb inside the plugin, inside
+  the network's `forward`, or after the run. Linked from the README's next steps, the tutorial and the ce_zoo README.
 
 ## 2026-12-01 — easier first steps
 
