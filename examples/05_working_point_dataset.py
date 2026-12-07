@@ -6,7 +6,7 @@ BER of IRC crosses TARGET_BER for every estimator and modulation. Output goes to
 meta.jsonl / dataset.csv, channels/<id>/{H,H_int,R_iot}.npy and the packed dataset.npz.
 
 The knobs below are a small demo (4 scenarios, 8 PRB, about three minutes on a CPU). The
-values of the tracked dataset/irc_ce100 run are given in the comments marked "full:".
+values of a full 100-scenario run are given in the comments marked "full:".
 The same builder from the command line: python -m nr_ul_sim.dataset --help
 """
 

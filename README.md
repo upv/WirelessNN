@@ -104,7 +104,7 @@ yourself: [experiments/channelformer](experiments/channelformer/README.md#reprod
 | compare channel estimators (NMSE and working point) | `python examples/04_channel_estimators.py` |
 | build a channel → working-point dataset | `python examples/05_working_point_dataset.py`, [docs/DATASET.md](docs/DATASET.md) |
 | plug in your own channel estimator | `python examples/06_custom_estimator.py` (30-line plugin in `examples/my_estimator_plugin.py`), [tutorial section 6](docs/TUTORIAL.md#6-channel-estimators) |
-| step through a neural estimator (tensors in and out, NMSE, pdb) | `python examples/07_debug_estimator.py zoo_chea` (any `zoo_*`, `channelformer` or built-in name; `--break process` stops inside the model) |
+| step through a neural estimator (tensors in and out, NMSE, pdb) | `python examples/07_debug_estimator.py zoo_chea` (any `zoo_*`, `channelformer` or built-in name; `--break model` stops inside the network's `forward`) |
 | run full campaigns on a GPU | [tutorial sections 9–10](docs/TUTORIAL.md#9-random-channel-campaign) |
 | check the physics | `python -m pytest tests`, `python scripts/physics_checks.py --outdir physics_out` |
 
@@ -174,7 +174,6 @@ experiments/    self-contained studies: Channelformer 4x2 campaign, ce_zoo estim
 models/         trained estimator weights (paper_ce) and regression benchmarks
 tests/          pytest suite (python -m pytest tests)
 docs/           tutorial, model reference, architecture, dataset, results
-dataset/        metadata of datasets built during development (tensors are not in Git)
 ```
 
 ## Python API
@@ -207,6 +206,10 @@ hardware receiver. `irc` uses the perfect interference covariance by default; us
 `irc_real` or `--iot-cov residual` for a measured one. Learned estimators in
 `models/paper_ce` were trained on UMa only. See
 [docs/MODEL.md](docs/MODEL.md#known-limitations) for the full list.
+
+## License
+
+Apache License 2.0, see [LICENSE](LICENSE).
 
 ## Author
 

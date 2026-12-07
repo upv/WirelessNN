@@ -7,14 +7,14 @@ __pycache__/
 venv/
 .DS_Store
 
-# Simulation output (default --outdir); figures already in git stay tracked
+# Simulation output (default --outdir)
 results/*
 *.log
 physics_out/
 # training data and runs of the experiments (experiments/*/README.md)
 data/
 runs/
-dataset/example/
+dataset/
 
 # Large arrays stay out of git; metadata and trained models stay in
 *.npy

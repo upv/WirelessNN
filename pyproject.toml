@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=61"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -7,6 +7,8 @@ name = "nr-ul-sim"
 version = "0.1.0"
 description = "5G NR PUSCH uplink link-level simulator for receivers and channel estimation, based on NVIDIA Sionna"
 readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
 requires-python = ">=3.10"
 dependencies = [
   "sionna>=2.0.0",

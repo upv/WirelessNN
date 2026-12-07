@@ -38,8 +38,7 @@ directory. `--pack-only` rebuilds `dataset.npz` / `dataset.csv` from `meta.jsonl
 definition as the simulator ([MODEL.md](MODEL.md#snr-and-iot)). Version 1 is the
 legacy frozen-channel convention (unit power per layer, interference scaled per
 interferer stream), kept only to extend old datasets; records store their version and
-resume / pack refuse to mix versions. The datasets tracked under `dataset/` predate
-the version flag and are version 1.
+resume / pack refuse to mix versions.
 
 ## Working-point search
 
@@ -100,17 +99,11 @@ channel-estimation loss, and `scripts/training/train_ridge.py`,
 `train_wp_models.py`, `train_wp_models2.py` train working-point regressors (results in
 `models/ridge`, `models/wp_bench`, `models/wp_bench2`).
 
-## Tracked datasets
+## Earlier datasets
 
-`dataset/` holds the metadata of datasets built during development (`meta.jsonl`,
-`dataset.csv`, per-channel `meta.json`, figures); the channel tensors are not in Git.
-All of them were built at **8 PRB**, before 68 PRB became the default, and with the
-legacy power convention (version 1), so they are references for the regression
-scripts rather than inputs for new studies.
-
-| Directory | Scenarios | Receivers × estimators | Used by |
-| --- | ---: | --- | --- |
-| `demo`, `demo100` | 40, 100 | five receivers, DMRS-LS, QPSK/16QAM | demonstration |
-| `main`, `run5000` | 5000 each | five receivers, DMRS-LS, QPSK/16QAM | `train_ridge.py` → `models/ridge` |
-| `irc_ce100` | 100 | IRC × five estimators, three modulations | `analyze_ce.py` |
-| `irc_ce10k` | 20 shards × 500 | IRC × five estimators, three modulations | `train_wp_models*.py` → `models/wp_bench*` |
+The 8-PRB datasets built during development (`demo`, `demo100`, `irc_ce100`,
+`irc_ce10k`, `main`, `run5000`, legacy power convention version 1) were tracked under
+`dataset/` until December 2026. They are no longer in the working tree; their metadata
+remain in Git history (`git show 81dcce5:dataset/<name>/dataset_config.json`). The regressors
+in `models/ridge`, `models/wp_bench` and `models/wp_bench2` were trained on them. New
+datasets are written to `dataset/<name>/`, which Git ignores.

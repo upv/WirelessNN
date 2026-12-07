@@ -4,13 +4,21 @@ What changed in the code and the documentation, newest first. Campaign results a
 collected in [docs/RESULTS.md](docs/RESULTS.md); the current model limitations are in
 [docs/MODEL.md](docs/MODEL.md#known-limitations).
 
+## 2026-12-07 — cleanup and licence
+
+- Apache License 2.0 (`LICENSE`, `license` in `pyproject.toml`).
+- Removed the 8-PRB development datasets under `dataset/`, the September figures in
+  `results/` and `notebooks/data_check.ipynb`, which read them. They stay in Git history;
+  [docs/DATASET.md](docs/DATASET.md#earlier-datasets) says where. `dataset/` and
+  `results/` are now ignored output directories.
+
 ## 2026-12-03 — debugging an estimator
 
 - `examples/07_debug_estimator.py ESTIMATOR`: runs one estimator (any `zoo_*`,
   `channelformer` or built-in name) on one small 4x2 batch and prints the tensors it
   receives and returns, the network input and output, and the NMSE per layer and per
-  OFDM symbol; `--break process` / `--break end` open pdb inside the plugin or after the
-  run. Linked from the README's next steps, the tutorial and the ce_zoo README.
+  OFDM symbol; `--break process` / `model` / `end` open pdb inside the plugin, inside
+  the network's `forward`, or after the run. Linked from the README's next steps, the tutorial and the ce_zoo README.
 
 ## 2026-12-01 — easier first steps
 
