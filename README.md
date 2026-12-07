@@ -9,7 +9,7 @@ PHY 2 (PyTorch). It turns an algorithm choice into coded BER/BLER and into the
 learned estimators and receivers can be compared on the same slots.
 
 - 5 channel models (CDL-B/C/D, 3GPP UMi/UMa), up to 4 co-scheduled UEs with rank 1–2,
-  1, 2, 4 or 8 gNB antennas, other-cell interference.
+  1 to 64 gNB antennas (powers of two; 64 = a 4x8 dual-polarised panel), other-cell interference.
 - 6 receivers, from matched filter to interference rejection combining (IRC) with a
   measured covariance.
 - 14 built-in channel estimators (LS, LMMSE, delay-domain windows, EqDeepRx, A-MMSE)

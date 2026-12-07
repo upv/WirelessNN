@@ -18,6 +18,10 @@ from .channel_estimation import build_estimator
 from .parameters import SimConfig
 from .pusch import strip_guard_subcarriers
 
+# Estimators without a spatial prior, run over groups of receive antennas to bound memory.
+ANTENNA_CHUNKED = ("lmmse_ce", "lmmse_exp")
+ANTENNA_CHUNK = 2
+
 EQUALIZER_BY_NAME = {
     "mr": "mf",
     "lmmse": "lmmse",
@@ -130,7 +134,18 @@ class PuschRx:
             raise ValueError("perfect CSI is the true channel, not a DMRS estimator")
         if not torch.is_tensor(no):
             no = torch.tensor(no, device=y.device, dtype=y.real.dtype)
-        h_hat, err_var = estimator(y, no)
+        if name in ANTENNA_CHUNKED and y.shape[2] > ANTENNA_CHUNK:
+            # Sionna's LMMSE interpolator holds [pilots x subcarriers] matrices for
+            # every receive antenna; its prior is time x frequency only, so the
+            # antennas are independent and can be estimated in groups.
+            parts = [estimator(y[:, :, a:a + ANTENNA_CHUNK], no)
+                     for a in range(0, y.shape[2], ANTENNA_CHUNK)]
+            h_hat = torch.cat([h for h, _ in parts], 2)
+            err_var = parts[0][1]
+            if err_var.shape[2] > 1:
+                err_var = torch.cat([e for _, e in parts], 2)
+        else:
+            h_hat, err_var = estimator(y, no)
         if name == "ls_lin_time_avg" and len(self.dmrs_syms) > 1:
             # Sionna averages the estimates of all DMRS symbols but keeps the
             # single-symbol error variance; the average of n independent
