@@ -261,7 +261,7 @@ class SimConfig:
     channel: str = "cdl-c"                 # one of CHANNELS
     delay_spread_ns: float | None = None   # CDL RMS delay spread; None -> DEFAULT_DELAY_SPREAD
     num_ue: int = 1                        # co-scheduled UEs, 1..4
-    num_rx_ant: int = 4                    # gNB antennas: 1, 2, 4 or 8
+    num_rx_ant: int = 4                    # gNB antennas: 1, 2, 4, 8, 16, 32 or 64
     num_ue_ant: int | None = None          # UE antenna ports 1/2/4; None -> equal to the rank
     num_layers: int = 1                    # rank per UE, 1..2
     speed_kmh: float = 3.0

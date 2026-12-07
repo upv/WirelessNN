@@ -118,7 +118,7 @@ command-line options map onto its fields one to one. The most used ones:
 | `delay_spread_ns` | `--delay-spread-ns` | per model | CDL RMS delay spread; UMi/UMa draw their own |
 | `num_ue` | `--num-ue` | 1 | co-scheduled UEs, 1–4 |
 | `num_layers` | `--rank` | 1 | layers per UE, 1–2 |
-| `num_rx_ant` | `--num-rx-ant` | 4 | gNB antennas (1, 2, 4, 8) |
+| `num_rx_ant` | `--num-rx-ant` | 4 | gNB antennas (1, 2, 4, 8, 16, 32, 64) |
 | `speed_kmh` | `--speed-kmh` | 3 | UE speed |
 | `modulation` | `--modulation` | `qpsk` | `qpsk`, `qam16`, `qam64` with a preset MCS; override with `mcs_index` |
 | `snr_db` | `--snr-db` | −20…30 step 2 | list, or `start:stop:step` on the command line |

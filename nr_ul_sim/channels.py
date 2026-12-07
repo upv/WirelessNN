@@ -19,15 +19,21 @@ _ARRAY_LAYOUT = {
     2: (1, 1, "dual", "cross"),
     4: (1, 2, "dual", "cross"),
     8: (2, 2, "dual", "cross"),
+    16: (2, 4, "dual", "cross"),
+    32: (4, 4, "dual", "cross"),
+    64: (4, 8, "dual", "cross"),
 }
 
 
 def make_array(num_ant: int, carrier_frequency: float, *, bs: bool):
-    """38.901 antenna array with 1, 2, 4 or 8 elements (gNB: 38.901 pattern, UE: omni)."""
+    """38.901 antenna array with 1, 2, 4, 8, 16, 32 or 64 ports (gNB: 38.901 pattern, UE: omni).
+
+    64 ports = 4 x 8 dual-polarized cross panel, the usual 64T64R gNB.
+    """
     from sionna.phy.channel.tr38901 import AntennaArray
 
     if num_ant not in _ARRAY_LAYOUT:
-        raise ValueError(f"Unsupported antenna count {num_ant}; use 1, 2, 4 or 8")
+        raise ValueError(f"Unsupported antenna count {num_ant}; use one of {sorted(_ARRAY_LAYOUT)}")
     rows, cols, pol, ptype = _ARRAY_LAYOUT[num_ant]
     return AntennaArray(
         num_rows=rows,

@@ -99,7 +99,7 @@ def build_parser() -> argparse.ArgumentParser:
                    help="CDL RMS delay spread [ns] (UMi/UMa draw their own)")
     g.add_argument("--num-ue", type=int, default=1, help="Co-scheduled UEs, 1-4")
     g.add_argument("--rank", type=int, default=1, dest="num_layers", help="Layers per UE, 1-2")
-    g.add_argument("--num-rx-ant", type=int, default=4, help="gNB antennas: 1, 2, 4 or 8")
+    g.add_argument("--num-rx-ant", type=int, default=4, help="gNB antennas: 1, 2, 4, 8, 16, 32 or 64")
     g.add_argument("--num-ue-ant", type=int, default=None, help="UE ports 1/2/4; default from rank")
     g.add_argument("--speed-kmh", type=float, default=3.0)
     g.add_argument("--tx-power-norm", default="per_ue", choices=list(TX_POWER_NORMS),

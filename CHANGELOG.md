@@ -4,6 +4,16 @@ What changed in the code and the documentation, newest first. Campaign results a
 collected in [docs/RESULTS.md](docs/RESULTS.md); the current model limitations are in
 [docs/MODEL.md](docs/MODEL.md#known-limitations).
 
+## 2026-12-07 — up to 64 gNB antennas
+
+- `--num-rx-ant` / `num_rx_ant` accept 16, 32 and 64: dual-polarised cross panels of
+  2x4, 4x4 and 4x8 elements (64 = the usual 64T64R gNB).
+- `lmmse_ce` and `lmmse_exp` run over groups of two receive antennas, which gives the same
+  estimate (their prior is time x frequency only) and keeps memory bounded at 64 antennas.
+- `tests/test_many_antennas.py`: port counts, 64-antenna channel and detection, the
+  ~12 dB combining gain of 64 over 4 antennas, chunked LMMSE equal to one pass.
+- The shipped Channelformer and ce_zoo weights are trained for 4 gNB antennas.
+
 ## 2026-12-03 — debugging an estimator
 
 - `examples/07_debug_estimator.py ESTIMATOR`: runs one estimator (any `zoo_*`,
