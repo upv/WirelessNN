@@ -1,0 +1,59 @@
+{
+  // Run and Debug presets for the ce_zoo models. Copy to <repo>/.vscode/launch.json, open the
+  // repository folder in VS Code / Cursor, pick a preset in the Run and Debug panel and press F5.
+  // Python = the repository's .venv (scripts/setup_env.sh). Breakpoints in models.py work.
+  "version": "0.2.0",
+  "inputs": [
+    {"id": "model", "type": "pickString", "description": "ce_zoo model",
+     "options": ["swift", "denoiserx", "helena", "chea", "chea_xl", "lmmse_exp", "soft_window", "hard_window"], "default": "swift"},
+    {"id": "snr", "type": "promptString", "description": "SNR per RE, dB", "default": "10"},
+    {"id": "prb", "type": "promptString", "description": "PRB count", "default": "24"}
+  ],
+  "configurations": [
+    {
+      "name": "Zoo debug: SwiftChannel, 24 PRB, 10 dB",
+      "type": "debugpy", "request": "launch",
+      "python": "${workspaceFolder}/.venv/bin/python",
+      "program": "${workspaceFolder}/experiments/ce_zoo/debug_zoo.py",
+      "cwd": "${workspaceFolder}/experiments/ce_zoo",
+      "args": ["--model", "swift"],
+      "console": "integratedTerminal", "justMyCode": true
+    },
+    {
+      "name": "Zoo debug: pick model, SNR, PRB",
+      "type": "debugpy", "request": "launch",
+      "python": "${workspaceFolder}/.venv/bin/python",
+      "program": "${workspaceFolder}/experiments/ce_zoo/debug_zoo.py",
+      "cwd": "${workspaceFolder}/experiments/ce_zoo",
+      "args": ["--model", "${input:model}", "--snr", "${input:snr}", "--prb", "${input:prb}"],
+      "console": "integratedTerminal", "justMyCode": true
+    },
+    {
+      "name": "Zoo debug: hard case (68 PRB, -5 dB, 300 ns, 120 km/h)",
+      "type": "debugpy", "request": "launch",
+      "python": "${workspaceFolder}/.venv/bin/python",
+      "program": "${workspaceFolder}/experiments/ce_zoo/debug_zoo.py",
+      "cwd": "${workspaceFolder}/experiments/ce_zoo",
+      "args": ["--model", "${input:model}", "--snr", "-5", "--prb", "68", "--tau-ns", "300", "--speed", "120"],
+      "console": "integratedTerminal", "justMyCode": true
+    },
+    {
+      "name": "Zoo debug: stand layout (13 symbols, DMRS 0/5/10)",
+      "type": "debugpy", "request": "launch",
+      "python": "${workspaceFolder}/.venv/bin/python",
+      "program": "${workspaceFolder}/experiments/ce_zoo/debug_zoo.py",
+      "cwd": "${workspaceFolder}/experiments/ce_zoo",
+      "args": ["--model", "${input:model}", "--weights-dir", "weights_stand"],
+      "console": "integratedTerminal", "justMyCode": true
+    },
+    {
+      "name": "Debug the open Python file (repository on PYTHONPATH)",
+      "type": "debugpy", "request": "launch",
+      "python": "${workspaceFolder}/.venv/bin/python",
+      "program": "${file}",
+      "cwd": "${fileDirname}",
+      "env": {"PYTHONPATH": "${workspaceFolder}:${fileDirname}"},
+      "console": "integratedTerminal", "justMyCode": true
+    }
+  ]
+}
