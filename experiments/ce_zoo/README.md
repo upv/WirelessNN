@@ -52,6 +52,23 @@ each paper are listed in the model docstrings in `models.py`; the main ones:
 | `weights/` | 4x2 checkpoints from the table below (`<name>.pt`): the five networks plus the window and LMMSE baselines |
 | `weights_stand/` | the same for the stand layout (13 symbols, DMRS 0/5/10), trained with timing offsets |
 | `bler.py` | quick BLER sweep (working points) and the summary table |
+| `debug_zoo.py` | one synthetic slot through any model: layer shapes and statistics, NMSE against LS interpolation, a figure; `--pdb` to inspect tensors |
+| `vscode_launch.json` | VS Code / Cursor Run and Debug presets for `debug_zoo.py`: copy to `.vscode/launch.json` |
+
+## Debug one model
+
+No simulator, dataset or Sionna needed, only torch and numpy (plus matplotlib for the figure):
+
+```bash
+cd experiments/ce_zoo
+python debug_zoo.py --model swift --snr 0 --prb 24      # uses weights/swift.pt
+python debug_zoo.py --model denoiserx --snr -5 --prb 68 --tau-ns 300 --speed 120 --pdb
+```
+
+It draws one random multipath slot, forms the despread DMRS LS blocks, runs the model with
+hooks on every layer, prints shapes and statistics (SwiftChannel also shows how open each
+SPAB gate is) and the NMSE against linear LS interpolation, and saves `debug_<model>.png`.
+For breakpoints in an IDE, copy `vscode_launch.json` to `.vscode/launch.json`.
 
 ## Reproduce
 
