@@ -4,6 +4,28 @@ What changed in the code and the documentation, newest first. Campaign results a
 collected in [docs/RESULTS.md](docs/RESULTS.md); the current model limitations are in
 [docs/MODEL.md](docs/MODEL.md#known-limitations).
 
+## 2026-12-07 — debugging in VS Code
+
+- `.vscode/launch.json`: open the repository in VS Code, pick a configuration in Run and
+  Debug, press F5. "Debug an estimator" asks for the estimator (any `zoo_*`,
+  `channelformer`, `lmmse_exp`, `ls_lin`), the SNR and the channel and runs
+  `examples/07_debug_estimator.py` under the debugger; also the open file, the simulator
+  CLI with both plugins, and the open test file. `.vscode/settings.json` selects `.venv`
+  and pytest; `.vscode/extensions.json` recommends the Python and debugpy extensions.
+- `tests/test_vscode_launch.py` checks that the configurations point at existing files and
+  registered estimators.
+- Restored the changelog entry of the 64-antenna change below.
+
+## 2026-12-07 — up to 64 gNB antennas
+
+- `--num-rx-ant` / `num_rx_ant` accept 16, 32 and 64: dual-polarised cross panels of
+  2x4, 4x4 and 4x8 elements (64 = the usual 64T64R gNB).
+- `lmmse_ce` and `lmmse_exp` run over groups of two receive antennas, which gives the same
+  estimate (their prior is time x frequency only) and keeps memory bounded at 64 antennas.
+- `tests/test_many_antennas.py`: port counts, 64-antenna channel and detection, the
+  ~12 dB combining gain of 64 over 4 antennas, chunked LMMSE equal to one pass.
+- The shipped Channelformer and ce_zoo weights are trained for 4 gNB antennas.
+
 ## 2026-12-07 — cleanup and licence
 
 - Apache License 2.0 (`LICENSE`, `license` in `pyproject.toml`).

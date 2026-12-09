@@ -209,6 +209,13 @@ load automatically. `--break process` opens pdb on the first line of the plugin'
 `process()`, `--break model` on the first line of the network's `forward` (e.g.
 `CHEA.forward`), `--break end` after the run with every captured tensor in scope.
 
+**In VS Code**, open the repository folder, accept the recommended Python extensions,
+set breakpoints (for example in `process()` of `experiments/ce_zoo/plugin.py` or in a
+model's `forward` in `experiments/ce_zoo/models.py`), then in Run and Debug pick
+"Debug an estimator (pick from list)" and press F5: it asks for the estimator, the SNR
+and the channel. `.vscode/launch.json` also has configurations for the open file, the
+simulator CLI with both plugins and the open test file.
+
 With several estimators in one run, `perfect` is simply one more entry: the loss of an
 estimator is its working point minus the `perfect` one.
 
