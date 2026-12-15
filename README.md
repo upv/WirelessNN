@@ -78,6 +78,20 @@ python -m nr_ul_sim --help                       # all options
 `--snr-db=-20:30:2`, `--batch-size` and `--max-mc-iter` for real runs. Every run writes
 a JSON and figures to `--outdir` (default `results/`).
 
+### Explore UL DMRS pilots
+
+```bash
+python -m nr_ul_sim.dmrs_lab --quick --out results/dmrs_first
+```
+
+Open `results/dmrs_first/index.html`: inspect the pilot grid, true/estimated
+channel and time/frequency slices, and compare interpolation versus edge
+extrapolation. The single-layer lab sweeps DMRS layouts, mobility and delay
+spread through the actual PUSCH/LDPC chain, reporting BER/BLER with confidence
+intervals, data-RE NMSE and useful bits per slot. It exports CSV and raw NPZ
+arrays and includes a VS Code debug preset. See the [DMRS lab guide](docs/DMRS_LAB.md)
+for experiments, assumptions and longer runs; the quick run is only a smoke test.
+
 ### Try the neural estimators
 
 Channelformer and the five ce_zoo models ship with trained weights (4 gNB antennas x

@@ -5,6 +5,16 @@
   "version": "0.2.0",
   "configurations": [
     {
+      "name": "DMRS lab: inspect pilots and interpolation",
+      "type": "debugpy",
+      "request": "launch",
+      "module": "nr_ul_sim.dmrs_lab",
+      "args": ["--quick", "--out", "${input:dmrsOutput}"],
+      "cwd": "${workspaceFolder}",
+      "console": "integratedTerminal",
+      "justMyCode": false
+    },
+    {
       "name": "Debug an estimator (pick from list)",
       "type": "debugpy",
       "request": "launch",
@@ -57,6 +67,12 @@
     }
   ],
   "inputs": [
+    {
+      "id": "dmrsOutput",
+      "type": "promptString",
+      "description": "Fresh output directory (existing runs are never overwritten)",
+      "default": "results/dmrs_debug"
+    },
     {
       "id": "estimator",
       "type": "pickString",
