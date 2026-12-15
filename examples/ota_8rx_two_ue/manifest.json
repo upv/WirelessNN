@@ -1,0 +1,108 @@
+{
+  "schema": "wirelessnn-ota-8rx-v1",
+  "file": "sample.npz",
+  "sha256": "9912195e1a552bd554097d3fc7f009d66aa0f59f960fa928400bf2642f74920e",
+  "bytes": 868239,
+  "source_experiment": "SDR_project Experiment94",
+  "acquisition_date": "2026-12-14",
+  "scenario": "baseline_high_snr",
+  "domain": "allocated_frequency_grid",
+  "pairs": 8,
+  "rx_channels": 8,
+  "ues": 2,
+  "layers_per_ue": 2,
+  "allocated_prbs": 16,
+  "carrier_frequency_hz": 2593530000,
+  "sample_rate_hz": 30720000,
+  "subcarrier_spacing_hz": 30000,
+  "cell_prbs": 51,
+  "dmrs_type": 1,
+  "cdm_groups_without_data": 2,
+  "selection": "Eight evenly spaced entries among previously evaluated baseline pairs with both original CRCs passing; no HARQ-recovered payload is exported.",
+  "units": "Original OAI fixed-point trace units represented as complex64; not volts or calibrated channel gain.",
+  "arrays": {
+    "pair_id": {
+      "shape": [
+        8
+      ],
+      "dtype": "int32"
+    },
+    "rb_start": {
+      "shape": [
+        8
+      ],
+      "dtype": "int32"
+    },
+    "symbol_indices": {
+      "shape": [
+        13
+      ],
+      "dtype": "int32"
+    },
+    "dmrs_symbol_indices": {
+      "shape": [
+        3
+      ],
+      "dtype": "int32"
+    },
+    "dmrs_ports": {
+      "shape": [
+        2,
+        2
+      ],
+      "dtype": "int32"
+    },
+    "original_crc_ok": {
+      "shape": [
+        8,
+        2
+      ],
+      "dtype": "bool"
+    },
+    "modulation_order": {
+      "shape": [
+        8,
+        2
+      ],
+      "dtype": "int32"
+    },
+    "received": {
+      "shape": [
+        8,
+        8,
+        13,
+        192
+      ],
+      "dtype": "complex64"
+    },
+    "channel_ls": {
+      "shape": [
+        8,
+        2,
+        2,
+        8,
+        13,
+        192
+      ],
+      "dtype": "complex64"
+    },
+    "channel_oai": {
+      "shape": [
+        8,
+        2,
+        2,
+        8,
+        13,
+        192
+      ],
+      "dtype": "complex64"
+    }
+  },
+  "limitations": [
+    "Frequency-domain allocation snapshots, not continuous time-domain ADC IQ.",
+    "OAI channel estimates are receiver outputs, not ground truth.",
+    "CRC-selected correlated snapshots cannot establish BLER or throughput.",
+    "Baseline recording had 962 TX-error-counter increments; sample is not error-free RF qualification.",
+    "Full four-port transmitted DMRS references are not exported."
+  ]
+}
