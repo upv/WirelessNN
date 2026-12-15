@@ -8,7 +8,8 @@ nbclient = pytest.importorskip('nbclient')
 ROOT = Path(__file__).resolve().parents[1]
 
 
-@pytest.mark.parametrize('name', ['01_dmrs_simulation.ipynb', '02_dmrs_iq_recording.ipynb'])
+@pytest.mark.parametrize('name', ['01_dmrs_simulation.ipynb', '02_dmrs_iq_recording.ipynb',
+                                  '03_ota_8rx_two_ue.ipynb'])
 def test_notebook_runs_from_clean_kernel(name, tmp_path):
     nb = nbformat.read(ROOT / 'notebooks' / name, as_version=4)
     nbformat.validate(nb)
