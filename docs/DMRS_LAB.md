@@ -6,6 +6,75 @@
 
 ## Первый запуск
 
+Основной интерактивный вариант — **Jupyter и Python API**:
+
+```bash
+python -m pip install -e ".[lab]"
+python -m jupyter lab notebooks/01_dmrs_simulation.ipynb
+```
+
+В notebook можно менять конфигурацию, захватывать все слоты/антенны, исследовать
+raw LS и веса, редактировать оценку канала и повторно декодировать тот же захват.
+Сохраняются исходные биты, TX, RX без шума, шум, RX, истинный канал, оценки,
+дисперсия, LLR, decoded bits и CRC. Выбор слота/антенны/среза доступен через
+виджеты; все переменные доступны непосредственно в Python.
+
+`notebooks/02_dmrs_iq_recording.ipynb` посвящён реальным IQ. По умолчанию он
+выполняет явно обозначенный синтетический round-trip с известным CFO; для
+записи пользователя нужны её параметры и точная DMRS-последовательность.
+
+### Python без Jupyter
+
+```python
+from nr_ul_sim import SimConfig, NRUplinkSimulator
+from nr_ul_sim.dmrs_capture import Capture, capture_simulation, estimate_grid, evaluate_simulation
+
+cfg = SimConfig(num_prb=8, fft_size=128, num_ue=1, num_layers=1,
+                num_ue_ant=1, num_rx_ant=2, num_interferers=0,
+                receivers=("lmmse",), channel_estimators=("perfect",))
+sim = NRUplinkSimulator(cfg)
+capture = capture_simulation(sim, snr_db=10., slots=8)
+est = estimate_grid(capture.arrays["received"], capture.arrays["pilots"],
+                    time="linear_extrapolate",
+                    noise_variance=capture.metadata["noise_variance"])
+result = evaluate_simulation(sim, capture, {"my_estimator": est})
+capture.save("results/my_capture.npz")
+restored = Capture.load("results/my_capture.npz")
+```
+
+Для replay создайте `SimConfig(**restored.metadata["config"])`. Декодирование
+проверяет совпадение конфигурации с захватом и не генерирует новые данные.
+Публичный layout канала/RX: `[slot, rx, symbol, allocated_subcarrier]`.
+`Estimate` содержит `h`, `variance`, `ls`, `time_weights`, `frequency_weights`,
+`symbols` и `carriers`. Пример собственной оценки есть в notebook.
+
+### Реальные IQ
+
+`nr_ul_sim.iq_recording.load_iq` читает complex NPY/NPZ `[RX,sample]` и
+little-endian raw IQ (`cf32_le`, `ci16_le`): sample → channel → I,Q.
+Порядок каналов, число RX и масштаб задаются явно. Object/pickle NPZ не
+поддерживаются; старые специализированные архивы требуют доверенного экспорта
+в числовые массивы. Частотную сетку, уже экспортированную приёмником, можно
+передать напрямую в `estimate_grid(grid[None], reference)` без повторного FFT.
+
+`ofdm_demodulate` требует sample rate, FFT size, индекс начала CP и длину CP
+каждого символа; CFO компенсируется на заданную величину, FFT unitary и fftshift.
+Индексы выделенной полосы — непрерывные FFT-бинa в fftshift-порядке. Автоматического
+поиска PUSCH, синхронизации, SDR-сбора и угадывания scheduling нет.
+
+Для оценки одного изолированного TX-порта нужен комплексный reference DMRS
+`[symbol, allocated_subcarrier]`, с нулями вне пилотов, соответствующий записи.
+Его получают из PHY/scheduling-метаданных или передатчика. Для нескольких портов
+необходимо отдельное CDM-разделение, которого в учебной оценке нет.
+
+Без истинного H не рассчитывается NMSE канала; без переданного payload — BER/BLER.
+Для диагностики используется исключение целого DMRS-символа из оценки и проверка
+прогноза `Hhat * pilot` на исключённых отсчётах. Это noisy prediction residual,
+а не channel NMSE; при единственном DMRS-символе временной holdout невозможен.
+LDPC/CRC реальной записи потребует полного согласованного decoder metadata.
+
+### Пакетный запуск и HTML
+
 В установленном окружении проекта:
 
 ```bash

@@ -22,6 +22,8 @@ dependencies = [
 analysis = ["scipy", "scikit-learn", "lightgbm"]
 # test suite and scripts/physics_checks.py
 dev = ["pytest", "scipy"]
+# interactive lab and executable notebooks (optional; simulator remains lightweight)
+lab = ["jupyterlab", "ipykernel", "ipywidgets", "pandas", "nbclient"]
 
 [project.scripts]
 nr-ul-sim = "nr_ul_sim.cli:main"
