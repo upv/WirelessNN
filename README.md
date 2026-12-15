@@ -250,3 +250,13 @@ Apache License 2.0, see [LICENSE](LICENSE).
 
 Related work: [SVD Lab](https://github.com/upv/Pavel-s_SVD), a numerical algorithm and
 GPU benchmarking laboratory.
+
+## Measured eight-RX, two-UE example
+
+[Explore the compact OTA capture](examples/ota_8rx_two_ue/README.md) from SDR_project
+Experiment94: eight shared PUSCH allocation snapshots, eight RX channels, and
+two UEs with two UL layers each. The numeric-only sample includes received grids
+and recorded OAI pilot/interpolated channel estimates. Use
+`notebooks/03_ota_8rx_two_ue.ipynb` to inspect antennas and streams and experiment
+with temporal interpolation. These are frequency-domain snapshots, not continuous
+ADC IQ or ground-truth channels; see the dataset guide for selection and limitations.
