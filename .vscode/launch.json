@@ -5,6 +5,15 @@
   "version": "0.2.0",
   "configurations": [
     {
+      "name": "Working-point study: IDE settings (CUDA)",
+      "type": "debugpy",
+      "request": "launch",
+      "program": "${workspaceFolder}/run_wp_study_ide.py",
+      "cwd": "${workspaceFolder}",
+      "console": "integratedTerminal",
+      "justMyCode": false
+    },
+    {
       "name": "DMRS lab: inspect pilots and interpolation",
       "type": "debugpy",
       "request": "launch",

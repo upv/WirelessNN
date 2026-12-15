@@ -32,3 +32,10 @@ nr_ul_sim/__pycache__/
 # Reviewed compact public OTA example; other captures remain excluded.
 !examples/ota_8rx_two_ue/sample.npz
 !examples/ota_8rx_two_ue/manifest.json
+
+# Reviewed working-point configurations; generated studies remain ignored.
+!configs/wp_study/*.json
+
+# Local package builds
+build/
+dist/

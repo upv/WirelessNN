@@ -1,0 +1,9 @@
+# Candidate profile for Linux x86_64 / Python 3.12; not yet validated on V100.
+--extra-index-url https://download.pytorch.org/whl/cu126
+torch==2.14.1+cu126
+sionna==2.2.0
+sionna-rt==2.2.0
+numpy==2.5.4
+scipy==1.18.1
+matplotlib==3.10.8
+pytest==9.1.1

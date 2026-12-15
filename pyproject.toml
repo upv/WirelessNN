@@ -19,6 +19,7 @@ dependencies = [
 
 [project.optional-dependencies]
 # dataset analysis, working-point regressors, reports
+study = ["sionna>=2.2.0,<2.3", "scipy", "scikit-learn>=1.2", "joblib"]
 analysis = ["scipy", "scikit-learn", "lightgbm"]
 # test suite and scripts/physics_checks.py
 dev = ["pytest", "scipy"]
@@ -27,9 +28,10 @@ lab = ["jupyterlab", "ipykernel", "ipywidgets", "pandas", "nbclient"]
 
 [project.scripts]
 nr-ul-sim = "nr_ul_sim.cli:main"
+wp-study = "wp_study.__main__:main"
 
 [tool.setuptools.packages.find]
-include = ["nr_ul_sim*"]
+include = ["nr_ul_sim*", "wp_study*"]
 
 [tool.pytest.ini_options]
 pythonpath = ["."]

@@ -260,3 +260,15 @@ and recorded OAI pilot/interpolated channel estimates. Use
 `notebooks/03_ota_8rx_two_ue.ipynb` to inspect antennas and streams and experiment
 with temporal interpolation. These are frequency-domain snapshots, not continuous
 ADC IQ or ground-truth channels; see the dataset guide for selection and limitations.
+
+## Working-point studies and GPU compatibility
+
+Generate and persist CDL-B/C/D, UMa, UMi, and RT channels; measure the 10% BLER
+working point for 1UE1L, 1UE2L, or 2UE4L with paired perfect/LS CSI; and fit
+grouped prediction models after enough qualified labels accumulate. Install
+`pip install -e ".[study]"`, then open `run_wp_study_ide.py` in your IDE.
+See [the working-point guide](docs/WP_STUDY.md) for CUDA, resuming, sharding,
+uncertainty bounds, and reports.
+
+For V100 environment setup and bounded diagnostics, see
+[GPU compatibility](docs/GPU_COMPATIBILITY.md). V100 hardware validation is pending.
