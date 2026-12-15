@@ -42,7 +42,7 @@ def write_report(outdir, manifest, views):
 
 
 HTML = r'''<!doctype html>
-<html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>UL DMRS laboratory</title>
 <style>
 body{font:16px system-ui;margin:0;background:#101827;color:#e5edf8}main{max-width:1400px;margin:auto;padding:28px}
@@ -52,34 +52,34 @@ label{display:flex;flex-direction:column;gap:8px}select{max-width:94vw;backgroun
 canvas{width:100%;height:auto;background:#111b2c}table{border-collapse:collapse;font-size:13px;width:100%}td,th{padding:9px;text-align:right;border-bottom:1px solid #34445e}td:first-child,th:first-child{text-align:left}
 .scroll{overflow:auto}#meta{white-space:pre-wrap}input{width:240px}summary{cursor:pointer;color:#7edbd0}.hint{font-size:14px}
 </style><main>
-<h1>UL DMRS · лаборатория пилотов</h1>
-<p>Один UE, один слой, DMRS Type 1 → LS на пилотах → частотная и временная интерполяция → LMMSE → LDPC.
-Выберите сценарий и метод, затем перемещайте срезы по времени и частоте. Карты показывают первый слот и RX-антенну 0; статистика собрана по всем слотам и антеннам.</p>
-<div class="controls"><label>Сценарий / SNR<select id="point"></select></label>
-<label>Метод: частота / время<select id="method"></select></label>
-<label>OFDM-символ <span id="symbolValue"></span><input id="symbol" type="range" min="0" max="13" value="7"></label>
-<label>Поднесущая <span id="carrierValue"></span><input id="carrier" type="range" min="0" value="20"></label></div>
+<h1>UL DMRS · pilot laboratory</h1>
+<p>One UE, one layer, DMRS Type 1 → pilot LS → frequency and time interpolation → LMMSE → LDPC.
+Select a scenario and method, then move the time and frequency slices. Maps show the first slot and RX antenna 0; statistics cover all slots and antennas.</p>
+<div class="controls"><label>Scenario / SNR<select id="point"></select></label>
+<label>Method: frequency / time<select id="method"></select></label>
+<label>OFDM symbol <span id="symbolValue"></span><input id="symbol" type="range" min="0" max="13" value="7"></label>
+<label>Subcarrier <span id="carrierValue"></span><input id="carrier" type="range" min="0" value="20"></label></div>
 <p id="meta"></p>
-<div class="cards"><section class="card"><h2>Ресурсная сетка</h2><canvas id="grid" width="540" height="220"></canvas><p class="hint">Синий: данные · серый: зарезервировано · бирюзовый: ненулевой DMRS. X: поднесущая, Y: OFDM-символ. Нажмите на карту для выбора срезов.</p></section>
-<section class="card"><h2>Истинный |H|</h2><canvas id="truth" width="540" height="220"></canvas><p class="hint" id="scale"></p></section>
-<section class="card"><h2>Оценённый |H|</h2><canvas id="estimate" width="540" height="220"></canvas></section>
+<div class="cards"><section class="card"><h2>Resource grid</h2><canvas id="grid" width="540" height="220"></canvas><p class="hint">Blue: data · gray: reserved · turquoise: nonzero DMRS. X: subcarrier, Y: OFDM symbol. Click the map to select slices.</p></section>
+<section class="card"><h2>True |H|</h2><canvas id="truth" width="540" height="220"></canvas><p class="hint" id="scale"></p></section>
+<section class="card"><h2>Estimated |H|</h2><canvas id="estimate" width="540" height="220"></canvas></section>
 <section class="card"><h2>|Ĥ − H|</h2><canvas id="error" width="540" height="220"></canvas><p class="hint" id="errorScale"></p></section></div>
-<div class="cards"><section class="card"><h2>Срез по времени: Re(H)</h2><canvas id="timeCut" width="600" height="230"></canvas></section>
-<section class="card"><h2>Срез по частоте: Re(H)</h2><canvas id="freqCut" width="600" height="230"></canvas></section></div>
-<p class="hint">Бирюзовый: истинный канал · оранжевый: оценка · серые вертикали: координаты пилотов. Интерполяция применяется к комплексному H, не к его модулю. Все методы используют доступ ко всему слоту, включая будущие пилоты.</p>
-<h2>Статистика выбранного сценария и SNR</h2><div class="scroll"><table><thead><tr><th>Частота / время</th><th>BER</th><th>BLER [95% CI]</th><th>Ошибок / TB</th><th>NMSE data</th><th>NMSE внутри</th><th>NMSE снаружи</th><th>Бит/слот</th><th>Мбит/с</th></tr></thead><tbody id="metrics"></tbody></table></div>
-<p class="hint">NMSE — отношение суммарных энергий, только на RE данных. «Внутри/снаружи» — относительно первого и последнего DMRS-символа.
-Пустая область обозначена «—». Нулевой BLER означает отсутствие ошибок в данной выборке, а не доказанную безошибочность. Для выводов увеличьте --slots и повторите с другими --seed.</p>
-<details><summary>Что делают методы и как читать результат</summary><p>
-nearest — ближайший пилот; linear_hold — линейно между пилотами, постоянное значение за краями;
-linear_extrapolate — продолжение крайней прямой; average — среднее по всем пилотам соответствующей оси.
-При одном пилоте по оси все методы удерживают его значение. Экстраполяция усиливает шум и не обязана улучшать приём.
-perfect — истинный канал в том же приёмнике, ориентир для сравнения, а не гарантия лучшего результата на малой выборке.
-Все методы одного сценария сравниваются на одних и тех же битах, канале и шуме. Разные сетки DMRS не имеют попарно идентичных реализаций.
-Полезная скорость учитывает размер TB и BLER; HARQ, MAC, управление мощностью, CFO и ICI не моделируются.
-Дисперсия LS учитывает только тепловой шум, а не смещение от интерполяции. Результаты не являются сертификацией 3GPP.</p></details>
-<p><a id="trace">Массивы выбранного слота (NPZ)</a> · <a href="metrics.csv">Все метрики (CSV)</a> · <a href="results.json">Конфигурации и версии (JSON)</a> · <a href="summary.png">Сводные графики</a></p>
-<img src="summary.png" alt="BLER, NMSE и полезные биты на слот" style="width:100%;background:white">
+<div class="cards"><section class="card"><h2>Time slice: Re(H)</h2><canvas id="timeCut" width="600" height="230"></canvas></section>
+<section class="card"><h2>Frequency slice: Re(H)</h2><canvas id="freqCut" width="600" height="230"></canvas></section></div>
+<p class="hint">Turquoise: true channel · orange: estimate · gray vertical lines: pilot positions. Interpolation operates on complex H, not its magnitude. All methods can access the entire slot, including future pilots.</p>
+<h2>Statistics for the selected scenario and SNR</h2><div class="scroll"><table><thead><tr><th>Frequency / time</th><th>BER</th><th>BLER [95% CI]</th><th>Errors / TB</th><th>NMSE data</th><th>NMSE interior</th><th>NMSE edges</th><th>Bits/slot</th><th>Mbps</th></tr></thead><tbody id="metrics"></tbody></table></div>
+<p class="hint">NMSE is the ratio of total energies on data REs only. Interior/edges refer to the interval between the first and last DMRS symbols.
+An empty region is shown as “—”. Zero BLER means no errors in this sample, not proven error-free operation. For conclusions, increase --slots and repeat with different --seed values.</p>
+<details><summary>How the methods work and how to interpret results</summary><p>
+nearest — nearest pilot; linear_hold — linear between pilots, constant beyond the edges;
+linear_extrapolate — extend the outermost secant; average — mean of all pilots along the corresponding axis.
+With one pilot along an axis, every method holds its value constant. Extrapolation amplifies noise and need not improve reception.
+perfect — the true channel in the same receiver, a comparison reference rather than a guarantee of better results on a small sample.
+All methods within a scenario share the same bits, channel, and noise. Different DMRS grids do not have pairwise identical realizations.
+Goodput accounts for TB size and BLER; HARQ, MAC, power control, CFO, and ICI are not modeled.
+LS variance accounts for thermal noise only, not interpolation bias. Results do not constitute 3GPP certification.</p></details>
+<p><a id="trace">Selected-slot arrays (NPZ)</a> · <a href="metrics.csv">All metrics (CSV)</a> · <a href="results.json">Configurations and versions (JSON)</a> · <a href="summary.png">Summary plots</a></p>
+<img src="summary.png" alt="BLER, NMSE, and useful bits per slot" style="width:100%;background:white">
 </main><script id="data" type="application/json">__PAYLOAD__</script><script>
 const D=JSON.parse(document.getElementById('data').textContent), $=id=>document.getElementById(id);
 function option(select,text,value){let o=document.createElement('option');o.textContent=text;o.value=value;select.append(o)}
@@ -99,7 +99,7 @@ $('symbolValue').textContent=t;$('carrierValue').textContent=k;
 $('meta').textContent=`DMRS: [${c.dmrs_symbols}] · mapping ${c.config.mapping_type} · length ${c.config.dmrs_length} · CDM groups ${c.config.num_cdm_groups_without_data} · reserved ${(100*c.reserved_fraction).toFixed(1)}% · TB ${c.tb_bits} bits · ${c.config.channel.toUpperCase()}`;
 const a=abs(v.truth),b=abs(e),err=e.real.map((r,t)=>r.map((x,k)=>Math.hypot(x-v.truth.real[t][k],e.imag[t][k]-v.truth.imag[t][k])));
 const max=Math.max(...a.flat(),...b.flat()),emax=Math.max(...err.flat());heat('grid',v.grid,2,true);heat('truth',a,max);heat('estimate',b,max);heat('error',err,emax);
-$('scale').textContent=`Общая шкала |H|: 0 … ${num(max)} (тёмный → светлый)`;$('errorScale').textContent=`Шкала ошибки: 0 … ${num(emax)}`;
+$('scale').textContent=`Shared |H| scale: 0 … ${num(max)} (dark → light)`;$('errorScale').textContent=`Error scale: 0 … ${num(emax)}`;
 line('timeCut',v.truth.real.map(r=>r[k]),e.real.map(r=>r[k]),c.dmrs_symbols,'OFDM symbol');
 const carriers=v.grid[c.dmrs_symbols[0]].map((g,k)=>g===2?k:-1).filter(k=>k>=0);
 line('freqCut',v.truth.real[t],e.real[t],carriers,'subcarrier');$('trace').href=v.trace;

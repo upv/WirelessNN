@@ -1,29 +1,29 @@
-# UL DMRS laboratory / Лаборатория пилотов
+# UL DMRS laboratory
 
-Лаборатория помогает увидеть, как расположение DMRS и способ восстановления
-канала влияют на декодирование PUSCH. Это отдельный режим поверх существующего
-симулятора: его обычные оценки канала и CLI не меняются.
+The laboratory shows how DMRS placement and channel reconstruction affect
+PUSCH decoding. It runs on top of the existing simulator; its standard channel
+estimators and CLI remain unchanged.
 
-## Первый запуск
+## Getting started
 
-Основной интерактивный вариант — **Jupyter и Python API**:
+The primary interactive interface is **Jupyter and the Python API**:
 
 ```bash
 python -m pip install -e ".[lab]"
 python -m jupyter lab notebooks/01_dmrs_simulation.ipynb
 ```
 
-В notebook можно менять конфигурацию, захватывать все слоты/антенны, исследовать
-raw LS и веса, редактировать оценку канала и повторно декодировать тот же захват.
-Сохраняются исходные биты, TX, RX без шума, шум, RX, истинный канал, оценки,
-дисперсия, LLR, decoded bits и CRC. Выбор слота/антенны/среза доступен через
-виджеты; все переменные доступны непосредственно в Python.
+The notebook lets you change the configuration, capture all slots and antennas,
+inspect raw LS and weights, modify channel estimates, and decode the same capture
+again. It saves source bits, TX, noise-free RX, noise, RX, true channel, estimates,
+variance, LLRs, decoded bits, and CRC results. Widgets select slots, antennas, and
+slices; all variables are also directly accessible in Python.
 
-`notebooks/02_dmrs_iq_recording.ipynb` посвящён реальным IQ. По умолчанию он
-выполняет явно обозначенный синтетический round-trip с известным CFO; для
-записи пользователя нужны её параметры и точная DMRS-последовательность.
+`notebooks/02_dmrs_iq_recording.ipynb` covers real IQ recordings. By default, it
+runs an explicitly labeled synthetic round trip with known CFO. An actual
+recording requires its acquisition parameters and exact DMRS sequence.
 
-### Python без Jupyter
+### Python without Jupyter
 
 ```python
 from nr_ul_sim import SimConfig, NRUplinkSimulator
@@ -42,76 +42,78 @@ capture.save("results/my_capture.npz")
 restored = Capture.load("results/my_capture.npz")
 ```
 
-Для replay создайте `SimConfig(**restored.metadata["config"])`. Декодирование
-проверяет совпадение конфигурации с захватом и не генерирует новые данные.
-Публичный layout канала/RX: `[slot, rx, symbol, allocated_subcarrier]`.
-`Estimate` содержит `h`, `variance`, `ls`, `time_weights`, `frequency_weights`,
-`symbols` и `carriers`. Пример собственной оценки есть в notebook.
+For replay, create `SimConfig(**restored.metadata["config"])`. Decoding checks
+that the configuration matches the capture and does not generate new data.
+The public channel/RX layout is `[slot, rx, symbol, allocated_subcarrier]`.
+`Estimate` contains `h`, `variance`, `ls`, `time_weights`, `frequency_weights`,
+`symbols`, and `carriers`. The notebook includes a custom estimator example.
 
-### Реальные IQ
+### Real IQ recordings
 
-`nr_ul_sim.iq_recording.load_iq` читает complex NPY/NPZ `[RX,sample]` и
+`nr_ul_sim.iq_recording.load_iq` reads complex NPY/NPZ arrays `[RX,sample]` and
 little-endian raw IQ (`cf32_le`, `ci16_le`): sample → channel → I,Q.
-Порядок каналов, число RX и масштаб задаются явно. Object/pickle NPZ не
-поддерживаются; старые специализированные архивы требуют доверенного экспорта
-в числовые массивы. Частотную сетку, уже экспортированную приёмником, можно
-передать напрямую в `estimate_grid(grid[None], reference)` без повторного FFT.
+Channel order, RX count, and scaling are explicit. Object/pickle NPZ archives
+are unsupported; legacy specialized archives require a trusted export to
+numeric arrays. A frequency grid already exported by a receiver can be passed
+directly to `estimate_grid(grid[None], reference)` without another FFT.
 
-`ofdm_demodulate` требует sample rate, FFT size, индекс начала CP и длину CP
-каждого символа; CFO компенсируется на заданную величину, FFT unitary и fftshift.
-Индексы выделенной полосы — непрерывные FFT-бинa в fftshift-порядке. Автоматического
-поиска PUSCH, синхронизации, SDR-сбора и угадывания scheduling нет.
+`ofdm_demodulate` requires the sample rate, FFT size, CP start index, and CP
+length for each symbol. It compensates the specified CFO and applies a unitary
+FFT with fftshift ordering. Allocated-band indices must be contiguous FFT bins
+in fftshift order. There is no automatic PUSCH search, synchronization, SDR
+acquisition, or scheduling inference.
 
-Для оценки одного изолированного TX-порта нужен комплексный reference DMRS
-`[symbol, allocated_subcarrier]`, с нулями вне пилотов, соответствующий записи.
-Его получают из PHY/scheduling-метаданных или передатчика. Для нескольких портов
-необходимо отдельное CDM-разделение, которого в учебной оценке нет.
+Estimation for one isolated TX port requires a complex reference DMRS array
+`[symbol, allocated_subcarrier]` that matches the recording, with zeros outside
+pilots. Obtain it from PHY/scheduling metadata or the transmitter. Multiple
+ports require separate CDM separation, which the educational estimator omits.
 
-Без истинного H не рассчитывается NMSE канала; без переданного payload — BER/BLER.
-Для диагностики используется исключение целого DMRS-символа из оценки и проверка
-прогноза `Hhat * pilot` на исключённых отсчётах. Это noisy prediction residual,
-а не channel NMSE; при единственном DMRS-символе временной holdout невозможен.
-LDPC/CRC реальной записи потребует полного согласованного decoder metadata.
+Channel NMSE cannot be computed without true H; BER/BLER cannot be computed
+without the transmitted payload. Diagnostics hold out an entire DMRS symbol
+and check the prediction `Hhat * pilot` against its received samples. This is
+a noisy prediction residual, not channel NMSE. Temporal holdout is unavailable
+with only one DMRS symbol. LDPC/CRC for real recordings requires complete,
+consistent decoder metadata.
 
-### Пакетный запуск и HTML
+### Batch runs and HTML
 
-В установленном окружении проекта:
+In the installed project environment:
 
 ```bash
 python -m nr_ul_sim.dmrs_lab --quick --out results/dmrs_first
 ```
 
-Откройте `results/dmrs_first/index.html` браузером. Сервер, интернет, Jupyter и
-дополнительные зависимости не нужны. Выберите сценарий/SNR и пару методов
-«частота / время», перемещайте ползунки или нажимайте на карту канала.
-На графиках представлены первый слот и RX-антенна 0; метрики рассчитаны по всем
-слотам. В NPZ сохранены все RX-антенны первого слота каждой точки.
+Open `results/dmrs_first/index.html` in a browser. No server, internet connection,
+Jupyter, or additional dependencies are needed. Select a scenario/SNR and a
+frequency/time method pair, then move the sliders or click the channel map.
+Plots show the first slot and RX antenna 0; metrics cover all slots. NPZ files
+retain every RX antenna for the first slot at each point.
 
-`--quick` по умолчанию использует всего два слота на точку, 8 PRB, скорости
-120 км/ч, SNR 0/15 дБ и additionalPosition 0/3 (для length=2: 0/1).
-Это проверка работоспособности и знакомство с интерфейсом, не измерение BLER.
-Явно заданные параметры имеют приоритет над `--quick`.
-По умолчанию используются четыре CPU-потока Torch (`--threads 4`): на маленьких
-сетках слишком большой пул потоков может существенно замедлять декодирование.
-Каждый запуск требует нового каталога; существующие результаты не перезаписываются.
+By default, `--quick` uses only two slots per point, 8 PRB, a speed of 120 km/h,
+SNR values of 0/15 dB, and additionalPosition 0/3 (0/1 for length=2).
+This is a smoke test and interface introduction, not a BLER measurement.
+Explicit parameters override `--quick` defaults.
+Torch uses four CPU threads by default (`--threads 4`): a large thread pool can
+substantially slow decoding on small grids. Every run requires a new directory;
+existing results are never overwritten.
 
-## Последовательность экспериментов
+## Suggested experiments
 
-1. **Плотность во времени.** Сравните additionalPosition 0, 1, 2, 3 на
-   медленном и быстром канале. Смотрите фактические номера DMRS в отчёте,
-   ошибку на краях слота и полезные биты/слот, а не только BLER.
+1. **Time density.** Compare additionalPosition 0, 1, 2, and 3 on slow and fast
+   channels. Inspect actual DMRS symbol indices, errors at slot edges, and useful
+   bits per slot in addition to BLER.
 
    ```bash
    python -m nr_ul_sim.dmrs_lab --positions 0 1 2 3 --speeds 3 120 \
      --snr -5 0 5 10 15 20 --slots 500 --out results/dmrs_density
    ```
 
-2. **Интерполяция и экстраполяция.** Зафиксируйте сетку и сравните
-   `linear_hold` с `linear_extrapolate`. Внутри интервала пилотов оценки
-   совпадают, за краями различаются. Сравните также `nearest` и `average`.
-   С одним DMRS-символом временной наклон неизвестен: все методы удерживают
-   единственную оценку. При двухсимвольном DMRS сравните также короткий
-   интервал соседних пилотов: продолжение его наклона может усиливать шум.
+2. **Interpolation and extrapolation.** Fix the grid and compare `linear_hold`
+   with `linear_extrapolate`. Estimates match inside the pilot interval and
+   differ beyond it. Also compare `nearest` and `average`. With one DMRS symbol,
+   the temporal slope is unknown: all methods hold the single estimate constant.
+   For double-symbol DMRS, also examine the short interval between adjacent
+   pilots: extending its slope can amplify noise.
 
    ```bash
    python -m nr_ul_sim.dmrs_lab --positions 1 --speeds 120 300 \
@@ -119,9 +121,9 @@ python -m nr_ul_sim.dmrs_lab --quick --out results/dmrs_first
      --snr 0 10 20 --slots 500 --out results/dmrs_time
    ```
 
-3. **Частотная селективность.** Увеличьте delay spread, сравните ближайший
-   пилот, линейную интерполяцию с удержанием и с экстраполяцией на краях полосы.
-   Аргументы `--frequency` и `--time` образуют декартово произведение методов.
+3. **Frequency selectivity.** Increase delay spread and compare nearest-pilot
+   estimation with linear interpolation using edge hold or extrapolation.
+   `--frequency` and `--time` form a Cartesian product of methods.
 
    ```bash
    python -m nr_ul_sim.dmrs_lab --positions 1 --speeds 3 --delays 30 300 1000 \
@@ -129,104 +131,110 @@ python -m nr_ul_sim.dmrs_lab --quick --out results/dmrs_first
      --snr 0 10 20 --slots 500 --out results/dmrs_frequency
    ```
 
-4. **Сетки и overhead.** Повторите с `--mapping B`, `--length 2 --positions 0 1`
-   и `--cdm-groups 2`. Для сравнения с первым запуском используйте те же SNR,
-   MCS, канал и число слотов. Экспортированные CSV можно сопоставить между
-   запусками; каждый HTML содержит результаты своего запуска.
+4. **Grids and overhead.** Repeat with `--mapping B`, `--length 2 --positions 0 1`,
+   and `--cdm-groups 2`. Keep SNR, MCS, channel, and slot count unchanged when
+   comparing with the first run. Exported CSV files can be compared across runs;
+   each HTML report contains only its own run.
 
-500 слотов — стартовая выборка, не гарантия достаточной точности. Увеличивайте
-`--slots`, уточняйте SNR у перехода BLER и повторяйте с другими `--seed`.
-Полный набор аргументов: `python -m nr_ul_sim.dmrs_lab --help`.
+A budget of 500 slots is a starting sample, not a guarantee of sufficient
+precision. Increase `--slots`, refine SNR near the BLER transition, and repeat
+with different `--seed` values. List all options with
+`python -m nr_ul_sim.dmrs_lab --help`.
 
-## Что именно моделируется
+## Model scope
 
-- Один UE, один слой, один TX-порт; 1/2/4/8/16/32/64 RX-антенн, LMMSE-приёмник,
-  QPSK/16-QAM/64-QAM с MCS-пресетами проекта и настоящим LDPC-декодированием.
-- DMRS Type 1, mapping A/B, полная 14-символьная аллокация, стандартное
-  type-A position=2; длина 1/2 и 1/2 CDM-группы без данных. Type 2,
-  произвольные нестандартные маски и мультипользовательский MIMO сюда не входят.
-- CDL-B/C/D, управляемые скорость и RMS delay spread, нормализованная энергия
-  канала. SNR — на RE/приёмную антенну, **не Eb/N0**. Межсотовых помех нет.
-- Число и расположение пилотов берутся из реальной сетки Sionna, а не из
-  нарисованной вручную схемы. Допустимость конфигурации проверяется до запуска.
-  Для length=2 допустимы только additionalPosition 0/1.
+- One UE, one layer, one TX port; 1/2/4/8/16/32/64 RX antennas; an LMMSE receiver;
+  QPSK/16-QAM/64-QAM with the project's MCS presets and actual LDPC decoding.
+- DMRS Type 1, mapping A/B, a full 14-symbol allocation, and standard type-A
+  position=2; length 1/2 and 1/2 CDM groups without data. Type 2, arbitrary
+  nonstandard masks, and multiuser MIMO are outside the scope.
+- CDL-B/C/D, configurable speed and RMS delay spread, normalized channel energy.
+  SNR is per RE/RX antenna, **not Eb/N0**. There is no intercell interference.
+- Pilot counts and positions come from the actual Sionna grid, not a hand-drawn
+  pattern. Configurations are validated before execution. For length=2, only
+  additionalPosition 0/1 is allowed.
 
-Подробнее о параметрах: [Sionna PUSCHDMRSConfig](https://nvlabs.github.io/sionna/v2.2.0/phy/api/nr/sionna.phy.nr.PUSCHDMRSConfig.html),
-реализующая DMRS из 3GPP TS 38.211 §6.4.1.1. additionalPosition задаёт максимум
-дополнительных позиций; всегда смотрите фактическую сетку.
+See [Sionna PUSCHDMRSConfig](https://nvlabs.github.io/sionna/v2.2.0/phy/api/nr/sionna.phy.nr.PUSCHDMRSConfig.html),
+which implements DMRS from 3GPP TS 38.211 §6.4.1.1. additionalPosition specifies
+the maximum number of additional positions; always inspect the actual grid.
 
-Учебная оценка: `H_LS = Y_p / P`, затем `H_hat = W_time H_LS W_freq^T`.
-Она использует независимые ненулевые пилоты одного порта, без CDM-деспрединга.
-При одном передающем порте разделять потоки не требуется. Это намеренно не
-эквивалент встроенной Sionna PUSCH LS, где соседние оценки усредняются при
-деспрединге. Учебный режим изолирует действие весов интерполяции.
+The educational estimator computes `H_LS = Y_p / P`, followed by
+`H_hat = W_time H_LS W_freq^T`. It uses independent nonzero pilots from one port
+without CDM despreading. One TX port does not require stream separation. This
+is deliberately different from Sionna's built-in PUSCH LS, which averages
+neighboring estimates during despreading. The educational mode isolates the
+effect of interpolation weights.
 
-| Метод | Между пилотами | За крайними пилотами |
+| Method | Between pilots | Beyond the outermost pilots |
 | --- | --- | --- |
-| `nearest` | Ближайшая оценка | Удержание крайней |
-| `linear_hold` | Линейная комбинация двух соседей | Удержание крайней |
-| `linear_extrapolate` | Та же линейная комбинация | Продолжение крайней секущей |
-| `average` | Среднее всех пилотов по выбранной оси | То же среднее |
+| `nearest` | Nearest estimate | Hold the edge estimate |
+| `linear_hold` | Linear combination of two neighbors | Hold the edge estimate |
+| `linear_extrapolate` | The same linear combination | Extend the outermost secant |
+| `average` | Mean of all pilots along the selected axis | The same mean |
 
-Сначала применяется частотная, затем временная матрица. Интерполяция комплексная,
-без интерполяции фазы отдельно. Все методы **офлайн**, допускают будущие пилоты
-внутри слота; это не реализация причинного приёмника. Временная экстраполяция
-не продолжает канал в следующий слот.
+The frequency matrix is applied first, followed by the time matrix.
+Interpolation operates on complex values, without separate phase interpolation.
+All methods are **offline** and may use future pilots within a slot; they do not
+implement a causal receiver. Temporal extrapolation does not extend the channel
+into the next slot.
 
-Дисперсия теплового шума проходит через квадраты весов. Отрицательные и большие
-веса при экстраполяции усиливают шум. Интерполяционное смещение канала не включено
-в эту дисперсию: LMMSE может быть излишне уверен. `perfect` использует истинный
-канал на тех же слотах и служит ориентиром для потерь от оценки.
+Thermal noise variance propagates through squared weights. Negative or large
+extrapolation weights amplify noise. Interpolation bias is not included in this
+variance, so LMMSE can be overconfident. `perfect` uses the true channel on the
+same slots as a reference for estimation losses.
 
-## Метрики и воспроизводимость
+## Metrics and reproducibility
 
-`metrics.csv` содержит BER, BLER, реальные счётчики ошибок/битов/TB, 95% Wilson
-интервал BLER, NMSE на RE данных (вся сетка, внутри диапазона DMRS-символов и
-вне его), размер TB, долю зарезервированных RE и goodput.
+`metrics.csv` contains BER, BLER, actual error/bit/TB counts, a 95% Wilson BLER
+interval, NMSE on data REs (the entire grid, inside the DMRS-symbol interval, and
+outside it), TB size, the reserved-RE fraction, and goodput.
 
-- NMSE = сумма `|H_hat-H|²` / сумма `|H|²`, по всем слотам и RX-антеннам.
-  Пилоты и зарезервированные RE исключены. Пустая область записывается `null`.
-- Goodput = `TB_bits × (1 − BLER)` полезных бит/слот; Мбит/с получены делением
-  на длительность аллокации из resource grid. Это без HARQ/MAC overhead.
-  Дополнительные пилоты меняют доступные данные и размер TB: сравнивать только
-  BLER недостаточно. Доля зарезервированных RE включает и нулевые CDM-позиции.
-- При нуле ошибок BLER остаётся нулём и сопровождается ненулевой верхней
-  доверительной границей. Искусственных полов/working point в лаборатории нет.
-- Все методы одной точки получают одни биты, канал и шум. Между разными
-  сетками DMRS одинаковый seed **не** гарантирует одинаковые каналы: размер
-  TB меняет потребление генератора. Сравнивайте распределения и повторяйте
-  измерения с несколькими seed, не трактуйте различие двух отдельных слотов
-  как эффект новой сетки.
-- Слоты — независимые реализации, не непрерывный трек UE. Сохраняются seed
-  каждой точки, точный бюджет слотов, конфигурации и версии Sionna/Torch/NumPy.
-  Для повторения держите неизменными версии, устройство и batch size.
-- Частотная модель канала учитывает изменения между OFDM-символами, но не ICI,
-  CFO, ошибки синхронизации, управление мощностью или нарушение CP длинным
-  каналом. Большие скорости/задержки исследуются только в рамках этой модели.
+- NMSE = sum of `|H_hat-H|²` / sum of `|H|²` over all slots and RX antennas.
+  Pilots and reserved REs are excluded. An empty region is recorded as `null`.
+- Goodput = `TB_bits × (1 − BLER)` useful bits per slot; Mbps is obtained by
+  dividing by the allocation duration from the resource grid. HARQ/MAC overhead
+  is excluded. Additional pilots change available data REs and TB size, so BLER
+  alone is insufficient. The reserved-RE fraction includes zero-valued CDM
+  positions.
+- With zero errors, BLER remains zero and has a nonzero upper confidence bound.
+  The laboratory does not introduce artificial floors or working points.
+- All methods at one point receive the same bits, channel, and noise. The same
+  seed across different DMRS grids does **not** guarantee identical channels:
+  TB size changes random-number consumption. Compare distributions and repeat
+  measurements with multiple seeds; do not attribute the difference between
+  two individual slots to the grid change alone.
+- Slots are independent realizations, not a continuous UE trajectory. Per-point
+  seeds, exact slot budgets, configurations, and Sionna/Torch/NumPy versions
+  are saved. Keep versions, device, and batch size fixed when reproducing runs.
+- The frequency-domain channel model captures changes between OFDM symbols,
+  but not ICI, CFO, synchronization errors, power control, or CP violations
+  caused by long channels. High speeds and large delay spreads are studied
+  only within these model assumptions.
 
-`summary.png` даёт обзор кривых. `results.json` хранит аргументы, конфигурации,
-версии и статус (`running` при прерывании, `complete` при завершении).
-Файлы NPZ содержат `truth`, `received`, `pilots`, `grid_type`, `methods`,
-`estimate_i`, `frequency_weights_i`, `time_weights_i`. Для `perfect` матриц весов нет.
-`grid_type`: 0=data, 1=reserved zero, 2=nonzero pilot.
+`summary.png` provides a curve overview. `results.json` stores arguments,
+configurations, versions, and status (`running` if interrupted, `complete` when
+finished). NPZ files contain `truth`, `received`, `pilots`, `grid_type`, `methods`,
+`estimate_i`, `frequency_weights_i`, and `time_weights_i`. `perfect` has no weight
+matrices. `grid_type`: 0=data, 1=reserved zero, 2=nonzero pilot.
 
 ```python
 import numpy as np
 z = np.load("results/dmrs_first/case001_snr1.npz")
 print(z["methods"])
 h = z["truth"]                 # [rx_ant, 14, used_subcarriers], complex
-h_hat = z["estimate_1"]        # тот же layout
+h_hat = z["estimate_1"]        # Same layout
 w = z["time_weights_1"]        # [14, number_of_DMRS_symbols]
 ```
 
-## Разбор в отладчике
+## Debugging
 
 VS Code → Run and Debug → **DMRS lab: inspect pilots and interpolation**.
-Каждый запуск спрашивает новый каталог результатов. Полезные breakpoints:
+Each run prompts for a new results directory. Useful breakpoints:
 
-- `PilotEstimator.__init__`: ненулевые пилоты, `symbols`, `carriers`, `wf`, `wt`;
-- `PilotEstimator.__call__`: `ls`, восстановленный `h`, дисперсия;
-- `run_case`: `slot`, истинный канал, оценки и выход LDPC-декодера.
+- `PilotEstimator.__init__`: nonzero pilots, `symbols`, `carriers`, `wf`, `wt`;
+- `PilotEstimator.__call__`: `ls`, reconstructed `h`, variance;
+- `run_case`: `slot`, true channel, estimates, and LDPC decoder output.
 
-Код: `nr_ul_sim/dmrs_lab.py`; отображение: `nr_ul_sim/dmrs_lab_report.py`.
-Проверки: `python -m pytest tests/test_dmrs_lab.py -q`.
+Implementation: `nr_ul_sim/dmrs_lab.py`; visualization:
+`nr_ul_sim/dmrs_lab_report.py`. Checks:
+`python -m pytest tests/test_dmrs_lab.py -q`.
