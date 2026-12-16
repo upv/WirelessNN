@@ -1,0 +1,31 @@
+{
+  "creators": [
+    {
+      "name": "Uydanov, Pavel",
+      "orcid": "0009-0008-0633-9570"
+    }
+  ],
+  "access_right": "open",
+  "license": "apache-2.0",
+  "upload_type": "software",
+  "language": "eng",
+  "communities": [
+    {
+      "identifier": "wireless-intelligence-lab"
+    }
+  ],
+  "title": "WirelessNN: 5G NR uplink receiver and channel-estimation simulator",
+  "description": "Research software for link-level comparison of conventional and learned 5G NR PUSCH receivers, channel estimators and interference-rejection algorithms under common simulation conditions. Includes PyTorch and NVIDIA Sionna PHY-based experiments, trained model checkpoints, benchmarks, documented examples, and a test suite. See the repository for reproducibility instructions and limitations.",
+  "keywords": [
+    "5G NR",
+    "PUSCH",
+    "MIMO",
+    "channel estimation",
+    "neural receivers",
+    "physical layer",
+    "Sionna",
+    "PyTorch",
+    "link-level simulation",
+    "AI-RAN"
+  ]
+}
