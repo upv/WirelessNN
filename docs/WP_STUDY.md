@@ -81,8 +81,10 @@ scientific result, not a software exception.
 
 The expanded configuration is immutable for an output directory. Changing the
 Monte Carlo budget, grid, channel distribution or receiver requires a new
-output directory. There is one writer lock per directory. If a process is killed,
-remove `.writer.lock` **only after checking the original writer has stopped**.
+output directory. There is one writer lock per directory. SIGINT and handled
+SIGTERM release the writer marker. After abrupt termination,
+existing markers remain protected; use [writer inspection and recovery](WRITER_LOCKS.md).
+Legacy PID-only markers require offline fencing of all potential writers.
 Do not edit channel files or the study manifest in place.
 
 ## Channels and scenarios

@@ -12,7 +12,7 @@ Use `CUDA_VISIBLE_DEVICES` before starting Python to select a physical GPU.
 2. `run_generate_denoiserx_dataset_ide.py`: replay these channels with fresh
    encoded PUSCH payloads and AWGN at each configured SNR, preserving full MIMO
    slots. Each NPZ is a small batch; generation does not accumulate the dataset
-   in RAM. The output directory must be new.
+   in RAM. The IDE entry point archives previous completed output by default.
 3. `run_debug_denoiserx_ide.py`: load a sample, run DenoiseRx, differentiable
    LMMSE and bit BCE, then backpropagate. Inspect the `debug` dictionary in the
    IDE, or set a breakpoint inside `debug_sample`. It contains input tensors,
@@ -21,7 +21,7 @@ Use `CUDA_VISIBLE_DEVICES` before starting Python to select a physical GPU.
    residual model, not trained weights. Optional checkpoints must use the
    existing CE-zoo DenoiseRx format and matching DMRS configuration.
 4. `run_channel_statistics_ide.py`: write `statistics.json`, explanatory README
-   and per-channel frequency/time correlation PNGs to a new directory.
+   and per-channel frequency/time correlation PNGs; existing output is archived by default.
 
 ## Channel and scenario settings
 
@@ -40,7 +40,8 @@ Existing channels are checksum/configuration-checked before reuse. Copy the bank
 dataset and configuration between machines; NPZ loading does not require pickle.
 RT replay from saved channels does not rerun the ray tracer. An incomplete
 manifest after interruption has `complete: false`; use a new dataset output
-folder for a fresh run. The bank uses the WP writer lock and supports reuse.
+folder for a fresh run, or explicitly archive a marked laboratory output. All writers
+and source readers use the WP writer lock. The bank supports reuse.
 
 ## Dataset schema 1
 
@@ -90,3 +91,48 @@ rejection, output protection and correlation normalization. Coverage includes
 verified 2UE4L/16QAM forward/backward. Channel generation was exercised for all
 six families and all three scenarios, including the empty RT scene. This is
 not a V100 hardware validation or a trained-model quality benchmark.
+
+
+## Repeat runs and safe cleanup
+
+The project lock is named `.writer.lock`. These entry points use the hardened
+owner-aware lock, including SIGINT/SIGTERM cleanup and conservative explicit
+recovery. They do not automatically remove stale or legacy locks.
+
+`EXISTING_OUTPUT` is editable in the three generation/statistics IDE files:
+
+- `"reuse"`: keep and validate an existing channel bank (channel generation only).
+- `"archive"`: while holding the same writer marker, move previous contents to
+  a sibling `NAME.archive-UTC-UUID` directory, then generate fresh contents.
+  This is reversible cleanup, not deletion. The active lock itself is never moved.
+- `"error"`: stop if the output already exists. This remains the Python API default
+  for datasets and statistics. The IDE defaults are reuse/archive/archive.
+
+Only marked laboratory outputs or recognized completed legacy formats can be
+archived. Unknown directories, input/output overlap, symlink output directories,
+active/stale `.writer.lock`, `.writer.recovery`, `workers.lock`, `.workers.lock`,
+and nested ownership markers are protected. Bank readers hold its writer lock,
+so a new generator cannot archive the bank during dataset generation or statistics.
+This requires all concurrent clients to use these entry points and the same protocol;
+older direct writers without locks must be stopped before migration.
+
+An interruption halfway through moving files leaves `.archive-in-progress.json`
+and preserves both directories. Subsequent runs stop for inspection; do not clear
+this marker automatically. If ownership is uncertain, use a fresh output directory.
+Archives consume disk space and are not deleted automatically.
+
+## One-button demonstration
+
+Run `run_denoiserx_demo_ide.py` with the project interpreter. It calls the actual
+IDE generation entry points for a small CDL-C, 1UE1L, 8-RX, 4-PRB, 16-QAM example
+at -5 and +5 dB, two slots per SNR. Outputs live in `runs/denoiserx_demo`:
+
+- `channels/`: reusable channel bank and metadata.
+- `dataset/`: two NPZ shards and the complete manifest (four slots total).
+- `statistics/`: channel statistics and correlation plot.
+- `demo_summary.json`: shapes, types, sizes, BCE, NMSE and gradient norms.
+- `dataset_preview.png`: equalized symbols versus the transmitted constellation.
+
+Run it again to see the previous dataset and statistics archived while the channel
+bank is reused. Inspect `demo['debug']['sample']` in the IDE for all stored arrays.
+The model is initialized, not trained, and no optimizer update is performed.

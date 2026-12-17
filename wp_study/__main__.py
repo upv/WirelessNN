@@ -2,9 +2,7 @@
 from __future__ import annotations
 
 import argparse
-from contextlib import contextmanager
 from dataclasses import asdict
-import os
 from pathlib import Path
 import shutil
 import sys
@@ -13,20 +11,7 @@ import time
 from .core import checksum, config, digest, plan, read_json, search, write_json
 
 
-@contextmanager
-def lock(root):
-    """One writer per output directory. Use distinct directories for workers."""
-    path = root/".writer.lock"
-    try:
-        fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-    except FileExistsError:
-        raise RuntimeError(f"Writer lock exists: {path}. Remove only after verifying no writer is running.") from None
-    try:
-        with os.fdopen(fd, "w") as f:
-            f.write(str(os.getpid()))
-        yield
-    finally:
-        path.unlink()
+from .locking import lock
 
 
 def initialize(root, cfg):
@@ -47,37 +32,36 @@ def merge(root, sources, cfg):
         source = Path(source).resolve()
         if source == root.resolve():
             raise ValueError("Cannot merge a directory into itself")
-        manifest = read_json(source/"study.json")
-        if manifest["config_sha256"] != digest(cfg) or manifest["config"] != cfg:
-            raise ValueError(f"Incompatible study: {source}")
-        if (source/".writer.lock").exists():
-            raise ValueError(f"Source has an active/stale writer lock: {source}")
-        for path in sorted((source/"channels").glob("*/channel.json")):
-            meta = read_json(path)
-            if meta["channel_id"] not in {r["channel_id"] for r in allowed.values()}:
-                raise ValueError("Unknown channel ID")
-            data = path.with_name("channel.npz")
-            if checksum(data) != meta["sha256"]:
-                raise ValueError(f"Corrupt source channel: {data}")
-            target = root/"channels"/meta["channel_id"]
-            if (target/"channel.json").exists():
-                if read_json(target/"channel.json")["sha256"] != meta["sha256"]:
-                    raise ValueError("Conflicting channel realization; share generated channels across workers")
-            else:
-                target.mkdir(parents=True, exist_ok=True)
-                shutil.copyfile(data, target/"channel.npz")
-                write_json(target/"channel.json", meta)
-        for path in sorted((source/"results").glob("*.json")):
-            row = read_json(path)
-            if row["id"] not in allowed or any(row[k] != v for k, v in allowed[row["id"]].items()):
-                raise ValueError("Result does not match the study plan")
-            if read_json(root/"channels"/row["channel_id"]/"channel.json")["sha256"] != row["channel_sha256"]:
-                raise ValueError("Result/channel mismatch")
-            target = root/"results"/path.name
-            if target.exists() and read_json(target) != row:
-                raise ValueError(f"Conflicting result: {path.name}")
-            write_json(target, row)
-            (root/"failures"/path.name).unlink(missing_ok=True)
+        with lock(source):
+            manifest = read_json(source/"study.json")
+            if manifest["config_sha256"] != digest(cfg) or manifest["config"] != cfg:
+                raise ValueError(f"Incompatible study: {source}")
+            for path in sorted((source/"channels").glob("*/channel.json")):
+                meta = read_json(path)
+                if meta["channel_id"] not in {r["channel_id"] for r in allowed.values()}:
+                    raise ValueError("Unknown channel ID")
+                data = path.with_name("channel.npz")
+                if checksum(data) != meta["sha256"]:
+                    raise ValueError(f"Corrupt source channel: {data}")
+                target = root/"channels"/meta["channel_id"]
+                if (target/"channel.json").exists():
+                    if read_json(target/"channel.json")["sha256"] != meta["sha256"]:
+                        raise ValueError("Conflicting channel realization; share generated channels across workers")
+                else:
+                    target.mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile(data, target/"channel.npz")
+                    write_json(target/"channel.json", meta)
+            for path in sorted((source/"results").glob("*.json")):
+                row = read_json(path)
+                if row["id"] not in allowed or any(row[k] != v for k, v in allowed[row["id"]].items()):
+                    raise ValueError("Result does not match the study plan")
+                if read_json(root/"channels"/row["channel_id"]/"channel.json")["sha256"] != row["channel_sha256"]:
+                    raise ValueError("Result/channel mismatch")
+                target = root/"results"/path.name
+                if target.exists() and read_json(target) != row:
+                    raise ValueError(f"Conflicting result: {path.name}")
+                write_json(target, row)
+                (root/"failures"/path.name).unlink(missing_ok=True)
 
 
 def main(argv=None):

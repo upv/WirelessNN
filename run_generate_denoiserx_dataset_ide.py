@@ -8,7 +8,15 @@ OUTPUT = BASE / "runs/denoiserx_dataset"
 SNRS_DB = [-5., 0., 5., 10., 20.]
 BATCH_SIZE = 2
 
-if __name__ == "__main__":
+EXISTING_OUTPUT = "archive"  # error, archive; channel banks also support reuse.
+
+def run():
+    """Run with the settings above; reusable from an IDE console."""
     from denoiserx_lab.workflow import generate_dataset
-    result = generate_dataset(CONFIG, CHANNELS, OUTPUT, SNRS_DB, BATCH_SIZE, DEVICE)
+    result = generate_dataset(CONFIG, CHANNELS, OUTPUT, SNRS_DB, BATCH_SIZE, DEVICE, EXISTING_OUTPUT)
     print(result)
+    return result
+
+
+if __name__ == "__main__":
+    result = run()

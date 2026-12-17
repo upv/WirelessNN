@@ -6,6 +6,7 @@ import numpy as np
 import torch
 from wp_study.core import config, plan, write_json, checksum
 from wp_study.physics import channel
+from .outputs import disjoint, output_directory, source_lock
 
 
 def configure(device):
@@ -18,13 +19,11 @@ def configure(device):
         raise RuntimeError("CUDA requested but unavailable")
 
 
-def generate_channels(config_path, output, device="cpu"):
+def generate_channels(config_path, output, device="cpu", existing="reuse"):
     configure(device)
     cfg = config(config_path)
-    root = Path(output)
-    root.mkdir(parents=True, exist_ok=True)
-    from wp_study.__main__ import lock
-    with lock(root):
+    disjoint(output, config_path)
+    with output_directory(output, "channels", existing) as root:
         seen = set()
         for row in plan(cfg):
             if row["channel_id"] not in seen:
@@ -67,31 +66,30 @@ def capture(sim, batch_size, snr_db):
                 dmrs_symbols=torch.as_tensor(sim.rx.dmrs_syms, device=sim.device))
 
 
-def generate_dataset(config_path, channels, output, snrs=(0., 10., 20.), batch_size=2, device="cpu"):
+def generate_dataset(config_path, channels, output, snrs=(0., 10., 20.), batch_size=2, device="cpu", existing="error"):
     configure(device)
     if batch_size < 1 or not snrs or not np.isfinite(snrs).all():
         raise ValueError("Positive batch size and finite SNR values are required")
     cfg = config(config_path)
-    root = Path(output)
-    # A new directory prevents accidental mixing or overwriting of datasets.
-    root.mkdir(parents=True, exist_ok=False)
-    records = []
-    seen = set()
-    for row in plan(cfg):
-        key = (row["channel_id"], row["modulation"])
-        if key in seen:
-            continue
-        seen.add(key)
-        sim, meta = channel(cfg, row, channels, create=False)
-        for snr in snrs:
-            tensors = capture(sim, batch_size, float(snr))
-            path = root / f"sample_{len(records):06d}.npz"
-            np.savez_compressed(path, **{k: v.cpu().numpy() for k, v in tensors.items()})
-            records.append(dict(file=path.name, sha256=checksum(path), channel_id=key[0],
-                                channel_sha256=meta["sha256"], modulation=key[1],
-                                scenario=row["scenario"], snr_db=float(snr), slots=batch_size))
-            write_json(root / "manifest.json", dict(schema=1, complete=False, config=cfg, records=records))
-    write_json(root / "manifest.json", dict(schema=1, complete=True, config=cfg, records=records))
+    disjoint(output, config_path, channels)
+    with source_lock(channels), output_directory(output, "dataset", existing) as root:
+        records = []
+        seen = set()
+        for row in plan(cfg):
+            key = (row["channel_id"], row["modulation"])
+            if key in seen:
+                continue
+            seen.add(key)
+            sim, meta = channel(cfg, row, channels, create=False)
+            for snr in snrs:
+                tensors = capture(sim, batch_size, float(snr))
+                path = root / f"sample_{len(records):06d}.npz"
+                np.savez_compressed(path, **{k: v.cpu().numpy() for k, v in tensors.items()})
+                records.append(dict(file=path.name, sha256=checksum(path), channel_id=key[0],
+                                    channel_sha256=meta["sha256"], modulation=key[1],
+                                    scenario=row["scenario"], snr_db=float(snr), slots=batch_size))
+                write_json(root / "manifest.json", dict(schema=1, complete=False, config=cfg, records=records))
+        write_json(root / "manifest.json", dict(schema=1, complete=True, config=cfg, records=records))
     return root
 
 
@@ -102,15 +100,16 @@ def debug_sample(dataset, index=0, device="cpu", checkpoint=None):
     from nr_ul_sim.losses import complex_bce
     from sionna.phy.mimo import lmmse_equalizer
     root = Path(dataset)
-    manifest = json.loads((root / "manifest.json").read_text())
-    if manifest.get("schema") != 1 or not manifest.get("complete"):
-        raise ValueError("Expected a complete schema-1 dataset")
-    record = manifest["records"][index]
-    path = root / record["file"]
-    if checksum(path) != record["sha256"]:
-        raise ValueError("Dataset checksum mismatch")
-    with np.load(path, allow_pickle=False) as arrays:
-        sample = {k: torch.as_tensor(v.copy(), device=device) for k, v in arrays.items()}
+    with source_lock(root):
+        manifest = json.loads((root / "manifest.json").read_text())
+        if manifest.get("schema") != 1 or not manifest.get("complete"):
+            raise ValueError("Expected a complete schema-1 dataset")
+        record = manifest["records"][index]
+        path = root / record["file"]
+        if checksum(path) != record["sha256"]:
+            raise ValueError("Dataset checksum mismatch")
+        with np.load(path, allow_pickle=False) as arrays:
+            sample = {k: torch.as_tensor(v.copy(), device=device) for k, v in arrays.items()}
     dmrs = tuple(sample["dmrs_symbols"].tolist())
     net = (from_checkpoint(torch.load(checkpoint, map_location=device, weights_only=True))
            if checkpoint else DenoiseRx(nd=len(dmrs), dmrs=dmrs))
@@ -148,48 +147,48 @@ def debug_sample(dataset, index=0, device="cpu", checkpoint=None):
                 effective_noise=variance, loss=loss, gradients=gradients, metrics=metrics)
 
 
-def channel_statistics(channels, output):
+def channel_statistics(channels, output, existing="error"):
     """Describe each normalized full OFDM grid; correlation is not centered covariance."""
     import matplotlib.pyplot as plt
-    root = Path(output)
-    root.mkdir(parents=True, exist_ok=False)
-    reports = []
-    for path in sorted(Path(channels).glob("channels/*/channel.npz")):
-        meta = json.loads(path.with_suffix(".json").read_text())
-        if checksum(path) != meta["sha256"]:
-            raise ValueError(f"Channel checksum mismatch: {path.name}")
-        with np.load(path, allow_pickle=False) as data:
-            h = data["h"]
-        def correlation(axis):
-            values = []
-            for lag in range(h.shape[axis]):
-                a = np.take(h, range(h.shape[axis]-lag), axis=axis)
-                b = np.take(h, range(lag, h.shape[axis]), axis=axis)
-                values.append(float(abs(np.mean(a*b.conj())) / np.sqrt(np.mean(abs(a)**2)*np.mean(abs(b)**2))))
-            return values
-        power = abs(h)**2
-        fc, tc = correlation(-1), correlation(-2)
-        rx = np.moveaxis(h, 2, 0).reshape(h.shape[2], -1)
-        covariance = rx @ rx.conj().T / rx.shape[1]
-        eig = np.linalg.eigvalsh(covariance).clip(0)
-        report = dict(channel_id=meta["channel_id"], channel=meta["channel"],
-                      mean_power=float(power.mean()), power_std=float(power.std()),
-                      power_quantiles=np.quantile(power, [.01, .1, .5, .9, .99]).tolist(),
-                      frequency_correlation=fc, symbol_correlation=tc,
-                      rx_covariance_eigenvalues=eig.tolist(), **meta["features"])
-        reports.append(report)
-        fig, ax = plt.subplots(1, 2, figsize=(9, 3))
-        ax[0].plot(np.arange(len(fc))*meta["generation_spec"]["grid"]["subcarrier_spacing_khz"], fc)
-        ax[0].set(xlabel="Frequency separation (kHz)", ylabel="Normalized correlation magnitude")
-        ax[1].plot(tc)
-        ax[1].set(xlabel="OFDM symbol lag", ylabel="Normalized correlation magnitude")
-        fig.tight_layout()
-        fig.savefig(root / f"{meta['channel_id']}.png")
-        plt.close(fig)
-    if not reports:
-        raise ValueError("No channel artifacts found")
-    write_json(root / "statistics.json", reports)
-    (root / "README.md").write_text("# Channel statistics\n\nFull FFT-grid uncentered correlations and RX second-moment eigenvalues.\n"
-        "Power is normalized per UE; it is not absolute path loss.\n"
-        "Delay features come from the stored CIR metadata. A single slot does not establish long-term coherence time.\n")
+    disjoint(output, channels)
+    with source_lock(channels), output_directory(output, "statistics", existing) as root:
+        reports = []
+        for path in sorted(Path(channels).glob("channels/*/channel.npz")):
+            meta = json.loads(path.with_suffix(".json").read_text())
+            if checksum(path) != meta["sha256"]:
+                raise ValueError(f"Channel checksum mismatch: {path.name}")
+            with np.load(path, allow_pickle=False) as data:
+                h = data["h"]
+            def correlation(axis):
+                values = []
+                for lag in range(h.shape[axis]):
+                    a = np.take(h, range(h.shape[axis]-lag), axis=axis)
+                    b = np.take(h, range(lag, h.shape[axis]), axis=axis)
+                    values.append(float(abs(np.mean(a*b.conj())) / np.sqrt(np.mean(abs(a)**2)*np.mean(abs(b)**2))))
+                return values
+            power = abs(h)**2
+            fc, tc = correlation(-1), correlation(-2)
+            rx = np.moveaxis(h, 2, 0).reshape(h.shape[2], -1)
+            covariance = rx @ rx.conj().T / rx.shape[1]
+            eig = np.linalg.eigvalsh(covariance).clip(0)
+            report = dict(channel_id=meta["channel_id"], channel=meta["channel"],
+                          mean_power=float(power.mean()), power_std=float(power.std()),
+                          power_quantiles=np.quantile(power, [.01, .1, .5, .9, .99]).tolist(),
+                          frequency_correlation=fc, symbol_correlation=tc,
+                          rx_covariance_eigenvalues=eig.tolist(), **meta["features"])
+            reports.append(report)
+            fig, ax = plt.subplots(1, 2, figsize=(9, 3))
+            ax[0].plot(np.arange(len(fc))*meta["generation_spec"]["grid"]["subcarrier_spacing_khz"], fc)
+            ax[0].set(xlabel="Frequency separation (kHz)", ylabel="Normalized correlation magnitude")
+            ax[1].plot(tc)
+            ax[1].set(xlabel="OFDM symbol lag", ylabel="Normalized correlation magnitude")
+            fig.tight_layout()
+            fig.savefig(root / f"{meta['channel_id']}.png")
+            plt.close(fig)
+        if not reports:
+            raise ValueError("No channel artifacts found")
+        write_json(root / "statistics.json", reports)
+        (root / "README.md").write_text("# Channel statistics\n\nFull FFT-grid uncentered correlations and RX second-moment eigenvalues.\n"
+            "Power is normalized per UE; it is not absolute path loss.\n"
+            "Delay features come from the stored CIR metadata. A single slot does not establish long-term coherence time.\n")
     return reports
