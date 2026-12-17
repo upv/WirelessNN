@@ -39,3 +39,6 @@ nr_ul_sim/__pycache__/
 # Local package builds
 build/
 dist/
+
+# Portable DenoiseRx laboratory configuration.
+!configs/denoiserx_lab.json
