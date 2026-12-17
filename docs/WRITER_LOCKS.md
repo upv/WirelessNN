@@ -102,13 +102,15 @@ findmnt -T /backup -o TARGET,SOURCE,FSTYPE,OPTIONS
 
 If it is shared, identify all clients and verify cross-client `O_EXCL` behavior
 before treating exclusion as established. The following tests verify processes
-on one host only. Recovery tests will be skipped on unsupported filesystem types;
-that is a limitation, not a pass. Never point pytest at an existing production run.
+on one host only. Run the full suite on supported local temporary storage:
+some tests assert local ownership states, and some recovery tests skip on shared
+or unsupported filesystems. Neither a skip nor a local run verifies shared
+storage. Never point pytest at an existing production run.
 
 From the isolated checkout, with its interpreter activated:
 
 ```bash
-TEST_ROOT="$(mktemp -d /backup/wp-lock-acceptance.XXXXXX)"
+TEST_ROOT="$(mktemp -d /tmp/wp-lock-acceptance.XXXXXX)"
 export TEST_ROOT
 findmnt -T "$TEST_ROOT" -J -o TARGET,SOURCE,FSTYPE,OPTIONS > "$TEST_ROOT/mount.json"
 CUDA_VISIBLE_DEVICES='' OMP_NUM_THREADS=2 MPLBACKEND=Agg \
@@ -116,6 +118,21 @@ CUDA_VISIBLE_DEVICES='' OMP_NUM_THREADS=2 MPLBACKEND=Agg \
   --basetemp "$TEST_ROOT/pytest" --junitxml="$TEST_ROOT/tests.xml" \
   > "$TEST_ROOT/tests.log" 2>&1
 ```
+
+For a separate same-host exclusion check on the intended shared mount, use
+another fresh directory and the filesystem-independent subset:
+
+```bash
+SHARED_TEST_ROOT="$(mktemp -d /backup/wp-lock-exclusion.XXXXXX)"
+findmnt -T "$SHARED_TEST_ROOT" -J -o TARGET,SOURCE,FSTYPE,OPTIONS > "$SHARED_TEST_ROOT/mount.json"
+CUDA_VISIBLE_DEVICES='' OMP_NUM_THREADS=2 MPLBACKEND=Agg \
+  python -m pytest tests/test_writer_lock.py -q -rA \
+  -k 'parallel_and_migration or partial_legacy_unknown or signal_cleanup or simultaneous_first_acquisition or release_preserves_replacement or merge_refuses_busy_source' \
+  --basetemp "$SHARED_TEST_ROOT/pytest" > "$SHARED_TEST_ROOT/tests.log" 2>&1
+```
+
+This does not replace checking atomic exclusive create from every client.
+Leave shared-storage acceptance unverified until cross-client checks are complete.
 
 The tests exercise the real IDE Python entry point with temporary outputs,
 SIGINT/SIGTERM/SIGKILL, rejection of stale owners, explicit proven-dead recovery,
