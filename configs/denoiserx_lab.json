@@ -1,0 +1,12 @@
+{
+  "schema": 1,
+  "seed": 2026,
+  "drops_per_cell": 2,
+  "channels": ["cdl-b", "cdl-c", "cdl-d"],
+  "scenarios": ["1UE1L"],
+  "modulations": ["qpsk", "qam16", "qam64"],
+  "num_rx_ant": 8,
+  "num_prb": 12,
+  "fft_size": 256,
+  "estimators": ["ls_lin"]
+}
