@@ -257,6 +257,10 @@ GPU benchmarking laboratory.
 
 ## Measured eight-RX, two-UE example
 
+[Open the interactive PUSCH Explorer](https://huggingface.co/spaces/Pavels-SDR-Lab/WirelessNN-PUSCH-Explorer) · [Download the measured 8-RX dataset](https://huggingface.co/datasets/Pavels-SDR-Lab/WirelessNN-5G-PUSCH-8RX)
+
+Switch between the shared received grid and per-layer OpenAirInterface estimates in your browser. No SDR or Python installation is required.
+
 [Explore the compact OTA capture](examples/ota_8rx_two_ue/README.md) from SDR_project
 Experiment94: eight shared PUSCH allocation snapshots, eight RX channels, and
 two UEs with two UL layers each. The numeric-only sample includes received grids
