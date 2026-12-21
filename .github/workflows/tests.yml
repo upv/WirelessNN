@@ -35,4 +35,4 @@ jobs:
         run: python scripts/check_install.py
 
       - name: Test suite
-        run: python -m pytest tests -q --durations=15
+        run: python -m pytest tests mimo64_lab -q --durations=15

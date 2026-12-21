@@ -130,3 +130,36 @@ SNR. Perfect CSI has zero error: its dB value is negative infinity, stored as
 JSON null / a blank CSV field. Plots use a -120 dB display floor without changing
 the stored linear NMSE. Smoke has only one SNR point; use multiple SNR values
 in the large profile for curves.
+
+## Restart after a forceful IDE Stop
+
+Set `RECOVER_DEAD_LOCAL_LOCK = True` in `settings.py` to opt in to bounded local
+recovery on the next Run/F5. The default is `False`. Only a complete v2 marker
+whose previous local owner is proven dead may be recovered; the owner is
+rechecked atomically and normal acquisition is retried once. Live, unknown,
+foreign, legacy and shared-filesystem owners are never automatically removed.
+See `../docs/WRITER_LOCKS.md` for diagnostics, refusal cases and regression tests.
+This changes lock acquisition only: dataset generation resumes saved shards;
+training still starts a new training run. Keep the same data settings and RUN
+when resuming generation.
+
+## Where the pictures appear
+
+Evaluation always writes BLER/NMSE PNGs and a `plots.html` gallery in its result
+folder, and prints their full paths. `SHOW_PLOTS = True` opens saved figures at
+the end when Matplotlib has a graphical/inline backend. The writer lock is
+released before displaying windows. Set it to `False` for unattended runs.
+
+On a headless server or with `MPLBACKEND=Agg`, no plot window can open: use the
+printed PNG paths in the IDE, or copy the evaluation folder and open `plots.html`
+in a browser. The gallery references the PNGs next to it, so keep them together.
+`run_show_results.py` reopens the latest completed evaluation under `settings.RUN`
+without generating data, training, or decoding again. Set `RESULT_DIRECTORY` in
+that file to view another result folder. Channel/dataset generation alone does
+not compute BLER/NMSE; run `run_evaluate_bler.py` after training for those figures.
+
+MIMO64 uses package-qualified imports so another experiment's `model.py` or
+`settings.py` cannot replace its model/settings in a shared IDE interpreter.
+For desktop backends the viewer requests blocking display and does not immediately
+close figures when an IDE's plot pane returns early. If window creation fails,
+the saved PNGs and HTML gallery remain available with a diagnostic message.

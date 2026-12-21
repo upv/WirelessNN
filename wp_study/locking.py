@@ -1,9 +1,11 @@
 """Exclusive writer markers compatible with legacy O_EXCL writers.
 
-No existing writer marker is removed by acquisition. Explicit local recovery is
-serialized separately and requires a complete identity plus evidence of death.
+Acquisition is strict by default. Explicit opt-in local recovery is serialized
+separately and requires a complete identity plus evidence of death.
 """
-from contextlib import contextmanager
+from contextlib import contextmanager, ExitStack
+from contextvars import ContextVar
+import logging
 from datetime import datetime, timezone
 import argparse
 import hashlib
@@ -22,6 +24,8 @@ PROTOCOL = 'wp-study-writer-v2'
 LOCAL_FILESYSTEMS = {'ext4', 'xfs', 'btrfs', 'tmpfs'}
 _CRITICAL_DEPTH = 0
 _PENDING_SIGNAL = None
+_RECOVER_DEAD_LOCAL = ContextVar("recover_dead_local", default=False)
+_LOG = logging.getLogger(__name__)
 
 
 def _text(path):
@@ -143,23 +147,52 @@ def _marker(path):
 
 
 @contextmanager
-def lock(root):
-    """Never steal existing markers, including legacy, foreign, or partial ones."""
-    path = Path(root) / '.writer.lock'
+def recovery_policy(enabled=False):
+    """Explicit, scoped IDE opt-in; CLI and library callers remain strict by default."""
+    if type(enabled) is not bool:
+        raise ValueError('Recovery policy must be a boolean')
+    token = _RECOVER_DEAD_LOCAL.set(enabled)
     try:
-        with _marker(path) as owner:
-            yield owner
-    except FileExistsError as exc:
-        # Do not relabel unrelated FileExistsError raised by the protected body.
-        if exc.filename != str(path):
-            raise
-        detail = inspect_lock(root)
-        raise RuntimeError(
-            f'Writer lock exists: {path}. State: {detail["state"]}. '
-            f'Owner: {detail.get("owner")}. '
-            'No automatic removal. Inspect with python -m wp_study.locking inspect --out DIR. '
-            'See docs/WRITER_LOCKS.md for recovery.'
-        ) from None
+        yield
+    finally:
+        _RECOVER_DEAD_LOCAL.reset(token)
+
+
+@contextmanager
+def lock(root, *, recover_dead_local=None):
+    """Acquire normally; opt-in permits one verified local recovery and one retry."""
+    enabled = _RECOVER_DEAD_LOCAL.get() if recover_dead_local is None else recover_dead_local
+    if type(enabled) is not bool:
+        raise ValueError('recover_dead_local must be a boolean')
+    path = Path(root) / '.writer.lock'
+    # Catch acquisition failures only, never exceptions from the protected work.
+    with ExitStack() as stack:
+        try:
+            owner = stack.enter_context(_marker(path))
+        except FileExistsError:
+            detail = inspect_lock(root)
+            observed = detail.get('owner')
+            owner_id = observed.get('owner_id') if isinstance(observed, dict) else None
+            diagnostic = (f'Writer lock exists: {path}. State: {detail["state"]}. '
+                          f'Owner ID: {owner_id}. Recoverable: {detail["recoverable"]}.')
+            if not enabled or detail['recoverable'] is not True or not owner_id:
+                _LOG.warning('%s Recovery refused (opt-in=%s).', diagnostic, enabled)
+                raise RuntimeError(diagnostic + ' No automatic removal. '
+                    'See docs/WRITER_LOCKS.md for recovery.') from None
+            _LOG.warning('%s Attempting one verified local recovery.', diagnostic)
+            try:
+                # Existing atomic recovery rechecks owner identity, death and filesystem.
+                recover_local(root, owner_id)
+            except (OSError, ValueError, RuntimeError) as exc:
+                _LOG.warning('Local recovery refused for %s owner %s: %s', path, owner_id, exc)
+                raise RuntimeError(f'Local recovery refused for {path}: {exc}; no retry.') from exc
+            try:
+                owner = stack.enter_context(_marker(path))
+            except FileExistsError as exc:
+                _LOG.warning('Recovery completed for %s; another writer won acquisition. No further recovery.', path)
+                raise RuntimeError(f'Writer acquired {path} after recovery; stopping without further recovery.') from exc
+            _LOG.warning('Recovered dead local owner %s at %s; acquired owner %s.', owner_id, path, owner['owner_id'])
+        yield owner
 
 
 def filesystem(root):

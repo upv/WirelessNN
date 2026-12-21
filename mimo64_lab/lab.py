@@ -11,8 +11,8 @@ from collections import defaultdict
 import numpy as np
 import torch
 from torch.utils.checkpoint import checkpoint
-import settings as S
-from model import build_model
+from mimo64_lab import settings as S
+from mimo64_lab.model import build_model
 from denoiserx_lab.workflow import capture, configure
 from wp_study.core import DEFAULT, checksum, digest, plan, read_json, write_json, wilson, config
 from wp_study.locking import lock
@@ -86,7 +86,7 @@ def save_npz(path, tensors):
 
 def generate(dataset=True):
     root = initialize()
-    with lock(root):
+    with lock(root, recover_dead_local=S.RECOVER_DEAD_LOCAL_LOCK):
         spec = check_spec(root)
         records = []
         for row, split in rows_with_split(spec["config"]):
@@ -201,7 +201,7 @@ def train():
     if S.EPOCHS < 1 or S.SLICE_CHUNK < 1 or S.LEARNING_RATE <= 0:
         raise ValueError("Positive epochs, chunk size and learning rate required")
     root = initialize()
-    with lock(root):
+    with lock(root, recover_dead_local=S.RECOVER_DEAD_LOCAL_LOCK):
         data = manifest(root)
         train_rows = [r for r in data["records"] if r["split"] == "train"]
         val_rows = [r for r in data["records"] if r["split"] == "val"]
@@ -259,7 +259,7 @@ def channel_error_energy(h_hat, h_true, batch_size):
 @torch.no_grad()
 def evaluate():
     root = initialize()
-    with lock(root):
+    with lock(root, recover_dead_local=S.RECOVER_DEAD_LOCAL_LOCK):
         data = manifest(root)
         training = root / read_json(root / "latest_training.json")["directory"]
         ckpt = torch.load(training / "best.pt", map_location=S.DEVICE, weights_only=True)
@@ -369,4 +369,7 @@ def evaluate():
             "Small smoke runs validate execution, not BLER accuracy. Intervals describe slot trials; "
             "they do not quantify uncertainty across channel populations.\n")
         print(f"Report: {output / 'REPORT.md'}", flush=True)
-        return output
+    # Display after releasing the writer lock so open windows cannot block another run.
+    from mimo64_lab.plots import show_results
+    show_results(output, show=S.SHOW_PLOTS)
+    return output

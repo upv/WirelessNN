@@ -10,7 +10,8 @@ Acquisition is nonblocking, so conflicting merges fail rather than deadlock.
 
 The rendezvous remains `.writer.lock`, acquired atomically with
 `O_CREAT | O_EXCL`. Existing old PID-only writers and new writers exclude each
-other in both directions. No acquisition steals an existing marker. This relies
+other in both directions. Strict acquisition never removes an existing marker;
+explicit IDE recovery is described below. This relies
 on the filesystem implementing atomic exclusive create across all participating
 clients, as the legacy protocol did; validate this for any shared filesystem.
 No `flock` is introduced, and no existing flock inode is removed or replaced.
@@ -56,7 +57,8 @@ and the original process is provably gone or its PID has been reused:
 python -m wp_study.locking recover-local --out RUN_DIRECTORY --owner EXACT_OWNER_UUID
 ```
 
-Run this only after inspection. It is not executed automatically by the study.
+Run this only after inspection. The study is strict by default; the explicit
+IDE opt-in below invokes the same recovery function after inspection.
 Concurrent reclaimers serialize using a separate exclusive `.writer.recovery`
 marker. They revalidate the exact owner and marker before unlinking it. Old
 writers cannot acquire the existing writer marker until it is removed; no
@@ -167,3 +169,73 @@ logs, mount details and driver version. The low-budget WP labels may be uncertai
 For actual IDE verification, use a fresh test output and record whether Stop
 sent SIGINT, SIGTERM, or force-killed the interpreter; do not describe the injected
 signal tests as a GUI test. This acceptance does not test two-GPU DDP/NCCL.
+
+## Opt-in restart from an IDE
+
+Strict acquisition remains the default. To restart after a forceful Stop without
+running the recovery CLI manually, explicitly set:
+
+```python
+RECOVER_DEAD_LOCAL_LOCK = True
+```
+
+For MIMO64, edit `mimo64_lab/settings.py`. This covers
+`run_generate_channels.py`, `run_generate_dataset.py`, `run_train.py`,
+`run_evaluate_bler.py`, and `run_smoke.py`, which all acquire the run's writer
+lock. `mimo64_lab/run_debug.py` only reads samples and does not acquire a writer
+lock; it does not recover markers.
+
+For the top-level IDE launchers, edit the same setting in the file you run:
+
+- `run_wp_study_ide.py`
+- `run_generate_channels_ide.py`
+- `run_generate_denoiserx_dataset_ide.py`
+- `run_channel_statistics_ide.py`
+- `run_debug_denoiserx_ide.py`
+- `run_denoiserx_demo_ide.py` (also passes its explicit policy to its child launchers)
+
+The top-level launchers scope this policy to their `run()` invocation, including
+source locks used by that invocation. Exiting restores the previous policy.
+CLI commands and normal library calls remain strict. Library callers may opt in
+for one acquisition using `lock(root, recover_dead_local=True)`.
+
+On an acquisition conflict, the launcher inspects the marker. Only
+`recoverable is True` with a complete owner identity can proceed. It passes the
+exact observed owner UUID to the existing `recover_local` operation, which
+serializes recovery and revalidates owner, process death, filesystem, inode and
+contents. After successful recovery it attempts ordinary exclusive acquisition
+**once**. A competing writer winning that attempt causes refusal, not another
+recovery. There is no waiting loop or age-based stale-lock heuristic.
+
+Active, foreign, shared-filesystem, legacy, partial and otherwise unverified
+markers are retained. Changed ownership or a recovery guard causes refusal.
+Diagnostics in the IDE console/Python logging record the observed state and
+owner UUID, attempted recovery, refusal, and successful replacement ownership.
+The setting never removes `workers.lock`, `.workers.lock` or an uncertain
+`.writer.recovery` marker. Filesystem classification is observed locally; never
+force a network filesystem into the local allowlist.
+
+Recovery only handles ownership. It does not change data/output semantics:
+MIMO64 generation resumes completed shards, while training still starts a fresh
+training run, and evaluation creates a new report directory. DenoiseRx dataset
+and statistics launchers still obey `EXISTING_OUTPUT` (including archival);
+recovering a lock does not turn them into resumable generators. Check that
+setting before restarting. No channel/data artifact is deleted by recovery.
+
+### Regression checks
+
+`tests/test_ide_lock_restart.py` exercises strict defaults, scoped opt-in,
+refusals, simultaneous recovery, changed ownership, a writer winning the single
+retry, and propagation of exceptions raised inside protected work. It also runs
+`mimo64_lab/run_generate_dataset.py` through `runpy` in a subprocess, pauses only
+after a real CPU-generated shard is committed, sends SIGKILL, checks strict
+refusal, then restarts the same entry with the option enabled. Completed array
+checksums must survive and the dataset must finish. All outputs are temporary.
+This is an injected-stop Python entry test, not a GUI Stop/F5 test or a V100 test.
+
+Additional stage tests in `tests/test_mimo64_stage_restart.py` inject SIGKILL
+while the actual training entry computes a loss and while the evaluation entry
+decodes a transport block. Opt-in restart must finish without changing existing
+channel/sample/checkpoint checksums. A separate stop at plot presentation verifies
+that the writer lock has already been released and strict restart needs no
+recovery. Presentation is paused by a test hook; this does not emulate a real GUI.

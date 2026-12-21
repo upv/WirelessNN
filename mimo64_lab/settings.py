@@ -19,3 +19,9 @@ MODEL_WIDTH = 32
 SLICE_CHUNK = 32
 # None uses every held-out shard; cap for rapid iteration only.
 EVAL_MAX_SHARDS = 12
+
+# Recover only proven-dead local v2 owners after an IDE Stop/SIGKILL.
+RECOVER_DEAD_LOCAL_LOCK = False
+
+# Show saved BLER/NMSE figures at the end when the plotting backend supports it.
+SHOW_PLOTS = True

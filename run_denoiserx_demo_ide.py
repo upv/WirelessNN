@@ -8,7 +8,10 @@ SNRS_DB = [-5., 5.]
 BATCH_SIZE = 2
 
 
-def run():
+RECOVER_DEAD_LOCAL_LOCK = False  # Opt in only for verified dead local v2 owners.
+
+
+def _run():
     import json
     import numpy as np
     import matplotlib.pyplot as plt
@@ -67,6 +70,24 @@ def run():
         print(json.dumps(summary, indent=2))
         print(f"Preview: {root / 'dataset_preview.png'}")
         return dict(summary=summary, debug=debug, output=root)
+
+
+def run():
+    """Apply the explicit IDE recovery setting only for this invocation."""
+    from wp_study.locking import recovery_policy
+    import run_generate_channels_ide as channels
+    import run_generate_denoiserx_dataset_ide as dataset
+    import run_channel_statistics_ide as statistics
+    launchers = (channels, dataset, statistics)
+    previous = [launcher.RECOVER_DEAD_LOCAL_LOCK for launcher in launchers]
+    try:
+        for launcher in launchers:
+            launcher.RECOVER_DEAD_LOCAL_LOCK = RECOVER_DEAD_LOCAL_LOCK
+        with recovery_policy(RECOVER_DEAD_LOCAL_LOCK):
+            return _run()
+    finally:
+        for launcher, value in zip(launchers, previous):
+            launcher.RECOVER_DEAD_LOCAL_LOCK = value
 
 
 if __name__ == "__main__":
