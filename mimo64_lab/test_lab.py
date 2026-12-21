@@ -1,7 +1,10 @@
 """Small mathematical and split-isolation checks; no CUDA required."""
+from pathlib import Path
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import unittest
 import torch
-from lab import channel_error_energy, equalize, rows_with_split, specification
+from mimo64_lab.lab import channel_error_energy, equalize, rows_with_split, specification
 
 
 class LabTests(unittest.TestCase):

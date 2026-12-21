@@ -1,6 +1,9 @@
 """Set breakpoints after each line to inspect inputs, channel estimates and gradients."""
-from lab import initialize, manifest, load_sample, build_model, losses
-import settings as S
+from pathlib import Path
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from mimo64_lab.lab import initialize, manifest, load_sample, build_model, losses
+from mimo64_lab import settings as S
 
 SAMPLE_INDEX = 0
 

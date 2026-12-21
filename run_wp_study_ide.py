@@ -39,7 +39,10 @@ def resolve_path(value):
     return path if path.is_absolute() else BASE_DIRECTORY / path
 
 
-def run():
+RECOVER_DEAD_LOCAL_LOCK = False  # Opt in only for verified dead local v2 owners.
+
+
+def _run():
     """Launch the existing pipeline with editable IDE settings."""
     # Set runtime options before importing numerical libraries.
     if DEVICE not in ("cuda", "cpu", "auto"):
@@ -97,6 +100,13 @@ def run():
             return main(arguments + ["--config", str(config_path)])
     finally:
         os.chdir(previous_directory)
+
+
+def run():
+    """Apply the explicit IDE recovery setting only for this invocation."""
+    from wp_study.locking import recovery_policy
+    with recovery_policy(RECOVER_DEAD_LOCAL_LOCK):
+        return _run()
 
 
 if __name__ == "__main__":
