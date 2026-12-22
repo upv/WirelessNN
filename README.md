@@ -1,6 +1,6 @@
 # WirelessNN: 5G NR uplink receiver and channel-estimation simulator
 
-**Archived software release:** [v0.1.0 on GitHub](https://github.com/upv/WirelessNN/releases/tag/v0.1.0) · [DOI: 10.5281/zenodo.25297948](https://doi.org/10.5281/zenodo.25297948) · [Pavel's SDR Lab — research website](https://upv.github.io/Pavel-s_SDR/) · [Zenodo research collection](https://zenodo.org/communities/wireless-intelligence-lab/).
+**Archived software release:** [v0.1.0 on GitHub](https://github.com/upv/WirelessNN/releases/tag/v0.1.0) · [DOI: 10.5281/zenodo.25297948](https://doi.org/10.5281/zenodo.25297948) · [Pavel Uydanov](https://upv.github.io/) · [Pavel's SDR Lab — research website](https://upv.github.io/Pavel-s_SDR/) · [Zenodo research collection](https://zenodo.org/communities/wireless-intelligence-lab/).
 
 Please cite the archive DOI when using this version.
 
