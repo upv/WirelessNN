@@ -5,6 +5,25 @@
   "version": "0.2.0",
   "configurations": [
     {
+      "name": "UL pipeline: IQ to LDPC/CRC (edit settings.py)",
+      "type": "debugpy",
+      "request": "launch",
+      "program": "${workspaceFolder}/ul_debug_lab/run_debug.py",
+      "cwd": "${workspaceFolder}",
+      "console": "integratedTerminal",
+      "justMyCode": false
+    },
+    {
+      "name": "UL pipeline: Wider CPU comparison",
+      "type": "debugpy",
+      "request": "launch",
+      "program": "${workspaceFolder}/ul_debug_lab/run_debug.py",
+      "args": ["--profile", "wider", "--device", "cpu"],
+      "cwd": "${workspaceFolder}",
+      "console": "integratedTerminal",
+      "justMyCode": false
+    },
+    {
       "name": "MIMO64: Debug one saved shard",
       "type": "debugpy",
       "request": "launch",
