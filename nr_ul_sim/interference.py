@@ -41,10 +41,18 @@ def random_ofdm_grid(
 
 
 def spatial_covariance_from_channel(h: torch.Tensor) -> torch.Tensor:
-    """E[H H^H] averaged over REs, summed over streams. h: [B, Rx, M, Tx, TxAnt, Sym, Sc]."""
+    """E[H H^H] averaged over REs, summed over streams.
+
+    h: [B, 1, RX, TX, A, T, F]
+    returns [B, RX, RX]
+    """
     b, _, rx_ant, num_tx, tx_ant, num_sym, num_sc = h.shape
+
+    # Flatten streams and resource elements so each RE is one channel matrix.
     h_re = h[:, 0].reshape(b, rx_ant, num_tx * tx_ant, num_sym * num_sc)
-    h_re = h_re.permute(0, 3, 1, 2)
+    h_re = h_re.permute(0, 3, 1, 2)  # [B, T*F, RX, streams]
+
+    # H H^H at every RE, then average over REs.
     return torch.matmul(h_re, h_re.conj().transpose(-1, -2)).mean(dim=1)
 
 
@@ -55,9 +63,14 @@ def sample_covariance(samples: torch.Tensor) -> torch.Tensor:
 
 
 def sample_covariance_from_y(y: torch.Tensor) -> torch.Tensor:
-    """R_yy over every RE of the grid. y: [B, Rx, M, Sym, Sc]."""
+    """R_yy over every RE of the grid.
+
+    y: [B, 1, RX, T, F]
+    returns [B, RX, RX]
+    """
     b, _, rx_ant, num_sym, num_sc = y.shape
     y_mat = y[:, 0].permute(0, 2, 3, 1).reshape(b, num_sym * num_sc, rx_ant)
+    # y_mat: [B, T*F, RX]
     return sample_covariance(y_mat)
 
 
@@ -75,13 +88,20 @@ def residual_covariance_from_dmrs(
     thermal noise and channel-estimation error.
     y: [B, Rx, M, Sym, FFT]; h_hat: [B, Rx, M, Tx, S, Sym, Sc]; pilot_grid: [Tx, S, Sym, Sc].
     """
+    # Keep only DMRS symbols on the used subcarriers.
     y_eff = strip_guard_subcarriers(y, guard_carriers)[:, :, :, dmrs_syms, :]
+    # y_eff: [B, 1, RX, D, F]
     p = pilot_grid[:, :, dmrs_syms, :].to(device=y.device, dtype=y.dtype)
+    # p: [UE, L, D, F]
     h = h_hat[:, :, :, :, :, dmrs_syms, :]
-    y_hat = torch.einsum("brmtsdn,tsdn->brmdn", h, p)
+    # h: [B, 1, RX, UE, L, D, F]
+
+    # Reconstruct the received DMRS: sum over UE and layer.
+    y_hat = torch.einsum("brmtsdn,tsdn->brmdn", h, p)  # [B, 1, RX, D, F]
     e = y_eff - y_hat
     b, _, rx_ant, num_d, num_sc = e.shape
     e = e[:, 0].permute(0, 2, 3, 1).reshape(b, num_d * num_sc, rx_ant)
+    # e: [B, D*F, RX]
     return sample_covariance(e)
 
 
@@ -102,19 +122,25 @@ def incm_oas_covariance(y, h_hat, pilot_grid, dmrs_syms, guard_carriers, band_sc
     """
     from .paper_ce import oas_shrinkage
 
-    e = dmrs_residual(y, h_hat, pilot_grid, dmrs_syms, guard_carriers)   # [B, D, N, M]
+    e = dmrs_residual(y, h_hat, pilot_grid, dmrs_syms, guard_carriers)  # [B, D, F, RX]
     b, d, n, m = e.shape
     nb = -(-n // band_sc)
     pad = nb * band_sc - n
     if pad:
         e = torch.cat([e, e[:, :, -pad:]], dim=2)  # reuse the last subcarriers for a short band
+
+    # Group residual samples by band: [B, bands, D*band_sc, RX]
     eb = e.reshape(b, d, nb, band_sc, m).permute(0, 2, 1, 3, 4).reshape(b, nb, d * band_sc, m)
-    s = torch.einsum("bknm,bknl->bkml", eb, eb.conj()) / (d * band_sc)
+
+    # Sample covariance of the residual inside each band.
+    s = torch.einsum("bknm,bknl->bkml", eb, eb.conj()) / (d * band_sc)  # [B, bands, RX, RX]
     rho = oas_shrinkage(s, d * band_sc)[..., None, None]
     eye = torch.eye(m, device=s.device, dtype=s.dtype)
     mu = torch.diagonal(s, dim1=-2, dim2=-1).real.sum(-1)[..., None, None] / m
+
+    # OAS shrinkage toward a scaled identity, then expand each band back to subcarriers.
     r = (1 - rho) * s + rho * mu * eye
-    return r.repeat_interleave(band_sc, dim=1)[:, :n]
+    return r.repeat_interleave(band_sc, dim=1)[:, :n]  # [B, F, RX, RX]
 
 
 def project_psd(r: torch.Tensor, min_eig: float = 1e-8) -> torch.Tensor:
@@ -137,9 +163,12 @@ def serving_plus_interference(y_s, y_i, no: float, iot_db: float, num_streams: i
     dividing by the number of interferer streams makes the *total* interference
     power per receive antenna equal to ``INR * N0``.
     """
-    y = y_s
+    y = y_s  # [B, 1, RX, T, Nfft]
     if y_i is not None and iot_db > 0.0:
+        # Scale the unit-power interferer grid so the total INR per antenna is iot_db.
         y = y + interference_scale(no, iot_db, num_streams) * y_i
+
+    # Circularly symmetric complex Gaussian noise with variance N0 per RE.
     noise = torch.complex(torch.randn_like(y.real), torch.randn_like(y.real))
     return y + noise * ((float(no) / 2.0) ** 0.5)
 

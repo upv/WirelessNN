@@ -84,26 +84,55 @@ def rt_cir(cfg, row, sim):
 
 
 def features(sim, h, a, tau):
+    """Scalar descriptors of one frozen channel, used later for working-point models.
+
+    h:   [1, 1, RX, UE, A, T, Nfft] full OFDM channel
+    a:   CIR path gains
+    tau: CIR path delays
+    """
     he = sim.true_channel(h).detach().cpu().numpy()[0, 0]
-    # [rx, UE, layer, symbol, subcarrier] -> channel matrices.
-    matrices = he.transpose(3, 4, 0, 1, 2).reshape(he.shape[-2], he.shape[-1], he.shape[0], -1)
-    sv = np.linalg.svd(matrices, compute_uv=False)
-    power = np.abs(he)**2
+    # he: [RX, UE, L, T, F] effective channel after precoding and power scale
+
+    # One MIMO matrix per OFDM symbol and subcarrier: [T, F, RX, UE*L]
+    matrices = he.transpose(3, 4, 0, 1, 2).reshape(
+        he.shape[-2], he.shape[-1], he.shape[0], -1
+    )
+    sv = np.linalg.svd(matrices, compute_uv=False)  # singular values, descending
+
+    power = np.abs(he) ** 2
     energy = float(power.mean())
+
+    # Mean path power and delay, then RMS delay spread from the power-delay profile.
     p = a.abs().square().mean(dim=(0, 1, 2, 4, 6)).cpu().numpy()
     t = tau.detach().cpu().numpy()
     t = t.mean(axis=(0, 1, 2, 4)) if t.ndim == 6 else t.mean(axis=(0, 1))
     t = np.maximum(t, 0)
     w = p / np.maximum(p.sum(axis=-1, keepdims=True), 1e-30)
-    mean_delay = (w*t).sum(axis=-1)
-    ds = np.sqrt(np.maximum((w*t*t).sum(axis=-1)-mean_delay**2, 0))*1e9
-    freq_corr = np.abs((he[..., :-1]*he[..., 1:].conj()).mean()) / max(energy, 1e-30)
-    time_corr = np.abs((he[..., 0, :]*he[..., -1, :].conj()).mean()) / max(energy, 1e-30)
-    return dict(rms_delay_ns_mean=float(ds.mean()), rms_delay_ns_max=float(ds.max()),
-                freq_corr=float(freq_corr), time_corr=float(time_corr),
-                condition_db=float(np.mean(20*np.log10(np.maximum(sv[..., 0], 1e-15)/np.maximum(sv[..., -1], 1e-15)))),
-                minimum_gain_db=float(10*np.log10(max(float(np.mean(sv[..., -1]**2)), 1e-30))),
-                power_variation=float(power.std()/max(energy, 1e-30)))
+    mean_delay = (w * t).sum(axis=-1)
+    ds = np.sqrt(np.maximum((w * t * t).sum(axis=-1) - mean_delay**2, 0)) * 1e9
+
+    # Adjacent-subcarrier and first-to-last-symbol correlation magnitudes.
+    freq_corr = np.abs((he[..., :-1] * he[..., 1:].conj()).mean()) / max(energy, 1e-30)
+    time_corr = np.abs((he[..., 0, :] * he[..., -1, :].conj()).mean()) / max(energy, 1e-30)
+
+    return dict(
+        rms_delay_ns_mean=float(ds.mean()),
+        rms_delay_ns_max=float(ds.max()),
+        freq_corr=float(freq_corr),
+        time_corr=float(time_corr),
+        condition_db=float(
+            np.mean(
+                20
+                * np.log10(
+                    np.maximum(sv[..., 0], 1e-15) / np.maximum(sv[..., -1], 1e-15)
+                )
+            )
+        ),
+        minimum_gain_db=float(
+            10 * np.log10(max(float(np.mean(sv[..., -1] ** 2)), 1e-30))
+        ),
+        power_variation=float(power.std() / max(energy, 1e-30)),
+    )
 
 
 def generation_spec(cfg, row):
@@ -184,23 +213,29 @@ class Probe:
     @torch.no_grad()
     def __call__(self, snr):
         import sionna.phy
+
         key = f"{snr:.8f}"
         if key in self.points["points"]:
             return self.points["points"][key]
+
         # Identical random data/noise for both CSI variants at shared SNRs.
-        seed = (self.row["seed"]*1000003 + round(snr*1e8)) % (2**31-1)
+        seed = (self.row["seed"] * 1000003 + round(snr * 1e8)) % (2**31 - 1)
         sionna.phy.config.seed = seed
         torch.manual_seed(seed)
+
         errors = np.zeros(self.sim.cfg.num_ue, dtype=np.int64)
         total = 0
         while total < self.cfg["blocks_per_ue"]:
-            batch = min(self.cfg["batch_size"], self.cfg["blocks_per_ue"]-total)
-            slot = self.sim.generate_slot(batch, snr, 0.)
+            batch = min(self.cfg["batch_size"], self.cfg["blocks_per_ue"] - total)
+            slot = self.sim.generate_slot(batch, snr, 0.0)
+            # decoded / slot["b"]: [batch, UE, TB_bit]
             decoded = self.sim.detect(slot, self.cfg["receiver"], self.row["estimator"])
             diff = (decoded != slot["b"]).reshape(batch, self.sim.cfg.num_ue, -1)
+            # A transport block fails if any payload bit differs.
             errors += diff.any(dim=-1).sum(dim=0).cpu().numpy()
             total += batch
-        value = dict(errors_per_ue=errors.tolist(), blocks_per_ue=[total]*len(errors))
+
+        value = dict(errors_per_ue=errors.tolist(), blocks_per_ue=[total] * len(errors))
         self.points["points"][key] = value
         write_json(self.path, self.points)
         print(f"  {self.row['id']} {snr:7.3f} dB: {errors.tolist()}/{total}", flush=True)

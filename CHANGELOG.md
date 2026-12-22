@@ -4,6 +4,13 @@ What changed in the code and the documentation, newest first. Campaign results a
 collected in [docs/RESULTS.md](docs/RESULTS.md); the current model limitations are in
 [docs/MODEL.md](docs/MODEL.md#known-limitations).
 
+## 2026-12-22 — readable processing steps
+
+- Receiver, waveform, interference and laboratory pipelines now separate stages
+  with blank lines and name the tensor layout of each operation.
+- Comments describe the meaning of each transform. Numerical behaviour is
+  unchanged.
+
 ## 2026-12-07 — debugging in VS Code
 
 - `.vscode/launch.json`: open the repository in VS Code, pick a configuration in Run and

@@ -131,11 +131,15 @@ class NRUplinkSimulator:
         cfg = self.cfg
         self._draw_topology(batch_size, iot_db)
 
+        # Frequency-domain PUSCH grid and reference transport blocks.
         x, b = self.transmit(batch_size)
-        no = snrdb_to_noise_var(snr_db)
+        # x: [B, UE, A, T, Nfft]
+        # b: [B, UE, TB_bit]
+        no = snrdb_to_noise_var(snr_db)  # N0 = 10^(-SNR_dB / 10)
 
-        h_s = self.gen_serving(batch_size)
-        y_s = self.apply_channel(x, h_s)
+        # Serving channel and the noiseless received grid.
+        h_s = self.gen_serving(batch_size)  # [B, 1, RX, UE, A, T, Nfft]
+        y_s = self.apply_channel(x, h_s)  # [B, 1, RX, T, Nfft]
 
         h_i = y_i = None
         if iot_db > 0.0 and self.gen_int is not None:
@@ -144,7 +148,9 @@ class NRUplinkSimulator:
 
         return {
             "b": b,
-            "y": serving_plus_interference(y_s, y_i, no, iot_db, cfg.num_interferer_streams),
+            "y": serving_plus_interference(
+                y_s, y_i, no, iot_db, cfg.num_interferer_streams
+            ),
             "h": h_s,
             "h_int": h_i,
             "no": no,
@@ -166,14 +172,18 @@ class NRUplinkSimulator:
         it, and the first non-perfect estimate as ``slot["h_hat"]`` / ``slot["err_var"]``.
         """
         y, no = slot["y"], slot["no"]
+        # y: [B, 1, RX, T, Nfft]
         if not torch.is_tensor(no):
             no = torch.tensor(no, device=y.device, dtype=y.real.dtype)
             slot["no"] = no
+
         need_perf = "perfect" in self.cfg.channel_estimators or any(
             receiver_uses_perfect_csi(n, self.cfg.perfect_csi) for n in self.cfg.receivers
         )
         if need_perf:
-            slot["h_perf"] = self.true_channel(slot["h"])
+            # True channel on used subcarriers, with precoding and power scale.
+            slot["h_perf"] = self.true_channel(slot["h"])  # [B, 1, RX, UE, L, T, F]
+
         slot["csi"] = {}
         default = None
         for name in self.cfg.channel_estimators:
@@ -182,9 +192,11 @@ class NRUplinkSimulator:
                 err_var = torch.zeros((), dtype=h_hat.real.dtype, device=h_hat.device)
             else:
                 h_hat, err_var = self.rx.estimate(y, no, name)
+            # h_hat: [B, 1, RX, UE, L, T, F]
             slot["csi"][name] = (h_hat, err_var)
             if default is None and name != "perfect":
                 default = name
+
         if default is None:
             default = self.cfg.channel_estimators[0]
         slot["h_hat"], slot["err_var"] = slot["csi"][default]
@@ -198,6 +210,7 @@ class NRUplinkSimulator:
         if "csi" not in slot and "h_hat" not in slot:
             self.estimate_csi(slot)
         y, no = slot["y"], slot["no"]
+        # y: [B, 1, RX, T, Nfft]
 
         if estimator is None:
             estimator = self.cfg.channel_estimators[0]
@@ -213,6 +226,7 @@ class NRUplinkSimulator:
             h_hat, err_var = slot["csi"][estimator]
         else:
             h_hat, err_var = slot["h_hat"], slot["err_var"]
+        # h_hat: [B, 1, RX, UE, L, T, F]
 
         if receiver_name == "irc_real":
             # Cache received-signal-only CSI independently of the detector's
@@ -223,23 +237,38 @@ class NRUplinkSimulator:
                 else:
                     slot["real_cov_csi"] = self.rx.real_cov_estimator(y, no)[0]
             if "real_covariance" not in slot:
+                # Per-band DMRS residual covariance, minus N0 I; equalizer adds N0 I back.
                 slot["real_covariance"] = irc_interference_covariance(
-                    None, y, no, 0.0, method="incm_oas",
-                    h_hat=slot["real_cov_csi"], pilot_grid=self.rx.pilot_grid,
-                    dmrs_syms=self.rx.dmrs_syms, guard_carriers=self.cfg.guard_carriers,
+                    None,
+                    y,
+                    no,
+                    0.0,
+                    method="incm_oas",
+                    h_hat=slot["real_cov_csi"],
+                    pilot_grid=self.rx.pilot_grid,
+                    dmrs_syms=self.rx.dmrs_syms,
+                    guard_carriers=self.cfg.guard_carriers,
                     band_sc=self.cfg.incm_band_sc,
                 )
             self.rx.irc_eq.set_covariance(slot["real_covariance"])
         elif receiver_name == "irc":
             self.rx.irc_eq.set_covariance(
                 irc_interference_covariance(
-                    slot["h_int"], y, no, slot["iot_db"], method=self.cfg.iot_cov,
-                    h_hat=h_hat, pilot_grid=self.rx.pilot_grid, dmrs_syms=self.rx.dmrs_syms,
-                    guard_carriers=self.cfg.guard_carriers, band_sc=self.cfg.incm_band_sc,
+                    slot["h_int"],
+                    y,
+                    no,
+                    slot["iot_db"],
+                    method=self.cfg.iot_cov,
+                    h_hat=h_hat,
+                    pilot_grid=self.rx.pilot_grid,
+                    dmrs_syms=self.rx.dmrs_syms,
+                    guard_carriers=self.cfg.guard_carriers,
+                    band_sc=self.cfg.incm_band_sc,
                 )
             )
         else:
             self.rx.irc_eq.set_covariance(0.0)
+
         return self.rx.decode(y, h_hat, err_var, no, receiver_name)
 
     def _enough_errors(self, stats: dict[str, ErrorStats]) -> bool:
