@@ -19,6 +19,7 @@ from .parameters import (
     CHANNEL_ESTIMATORS,
     CHANNEL_INFO,
     CHANNELS,
+    DEVICES,
     ESTIMATOR_INFO,
     IOT_COV_INFO,
     IOT_COV_METHODS,
@@ -92,6 +93,8 @@ def build_parser() -> argparse.ArgumentParser:
                         "(12 with --ce-plugin, as Channelformer and ce_zoo need; --num-prb wins)")
     p.add_argument("--outdir", default="results", help="Where the JSON and figures go")
     p.add_argument("--seed", type=int, default=42)
+    p.add_argument("--device", choices=DEVICES, default="auto",
+                   help="auto: CUDA when usable, else CPU; cuda fails instead of falling back")
 
     g = p.add_argument_group("scenario")
     g.add_argument("--channel", default="cdl-c", choices=list(CHANNELS))
@@ -254,6 +257,7 @@ def config_from_args(args: argparse.Namespace) -> SimConfig:
         target_ber=args.target_ber,
         target_bler=args.target_bler,
         seed=args.seed,
+        device=args.device,
     )
     if args.quick:
         if args.num_prb is None:
