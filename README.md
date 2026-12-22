@@ -280,3 +280,7 @@ uncertainty bounds, and reports.
 
 For V100 environment setup and bounded diagnostics, see
 [GPU compatibility](docs/GPU_COMPATIBILITY.md). V100 hardware validation is pending.
+
+### Inspect the complete uplink in an IDE
+
+The [UL processing debugger](ul_debug_lab/README.md) runs saved time IQ through CP removal, FFT, DMRS/LS, channel estimation, MIMO detection, LLRs, and LDPC/CRC, with side-by-side channel/receiver plots and explicit BLER/NMSE counts. Start with `ul_debug_lab/run_debug.py` or the **UL pipeline** F5 preset.
