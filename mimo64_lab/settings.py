@@ -1,27 +1,37 @@
-"""Edit these settings, then run an entry file from your IDE."""
+"""Editable experiment settings shared by every MIMO64 IDE entry.
+
+Data settings are frozen in RUN/spec.json. Select a new RUN when changing them.
+Training/evaluation controls can change while reusing the same saved bank.
+"""
+
 from pathlib import Path
 
+# ----- Device and run location ----------------------------------------------
 ROOT = Path(__file__).resolve().parent
-DEVICE = "cuda"
-# Start with smoke; switch to large after inspecting the smoke report.
-PROFILE = "smoke"
+DEVICE = "cuda"  # Use "cpu" for a device-independent, slower check.
+PROFILE = "smoke"  # smoke: fixed tiny bank; large: the data sweep below.
 RUN = ROOT / "runs" / PROFILE
+SEED = 2026
+
+# ----- Data sweep (only used by PROFILE = "large") ---------------------------
+# Smoke uses CDL-C, QPSK, 0 dB, three channel drops and one slot per shard.
 CHANNELS = ["cdl-b", "cdl-c", "cdl-d", "uma", "umi"]
-SNR_DB = [-10., -5., 0., 5., 10., 15.]
+SNR_DB = [-10.0, -5.0, 0.0, 5.0, 10.0, 15.0]
 MODULATIONS = ["qpsk", "qam16", "qam64"]
 DROPS_PER_FAMILY = 1000
 SLOTS_PER_SHARD = 2
-SEED = 2026
+
+# ----- Model and training ----------------------------------------------------
 EPOCHS = 3
 LEARNING_RATE = 1e-4
-LOSS = "bce"  # bce or nmse
+LOSS = "bce"  # "nmse": channel-only objective; "bce": CE -> LMMSE -> bit loss.
 MODEL_WIDTH = 32
-SLICE_CHUNK = 32
-# None uses every held-out shard; cap for rapid iteration only.
-EVAL_MAX_SHARDS = 12
+SLICE_CHUNK = 32  # Number of independent RX/UE/layer slices per model call.
 
-# Recover only proven-dead local v2 owners after an IDE Stop/SIGKILL.
+# ----- Evaluation and presentation ------------------------------------------
+EVAL_MAX_SHARDS = 12  # None evaluates every held-out shard; 12 is a debug cap.
+SHOW_PLOTS = True  # Headless backends still save PNGs and an HTML gallery.
+
+# ----- Interrupted-run ownership --------------------------------------------
+# Strict by default. Opt in only to recovery of proven-dead local v2 owners.
 RECOVER_DEAD_LOCAL_LOCK = False
-
-# Show saved BLER/NMSE figures at the end when the plotting backend supports it.
-SHOW_PLOTS = True

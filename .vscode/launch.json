@@ -5,6 +5,60 @@
   "version": "0.2.0",
   "configurations": [
     {
+      "name": "MIMO64: Debug one saved shard",
+      "type": "debugpy",
+      "request": "launch",
+      "program": "${workspaceFolder}/mimo64_lab/run_debug.py",
+      "cwd": "${workspaceFolder}",
+      "console": "integratedTerminal",
+      "justMyCode": false
+    },
+    {
+      "name": "MIMO64: Generate saved dataset",
+      "type": "debugpy",
+      "request": "launch",
+      "program": "${workspaceFolder}/mimo64_lab/run_generate_dataset.py",
+      "cwd": "${workspaceFolder}",
+      "console": "integratedTerminal",
+      "justMyCode": false
+    },
+    {
+      "name": "MIMO64: Train model",
+      "type": "debugpy",
+      "request": "launch",
+      "program": "${workspaceFolder}/mimo64_lab/run_train.py",
+      "cwd": "${workspaceFolder}",
+      "console": "integratedTerminal",
+      "justMyCode": false
+    },
+    {
+      "name": "MIMO64: Evaluate BLER and NMSE",
+      "type": "debugpy",
+      "request": "launch",
+      "program": "${workspaceFolder}/mimo64_lab/run_evaluate_bler.py",
+      "cwd": "${workspaceFolder}",
+      "console": "integratedTerminal",
+      "justMyCode": false
+    },
+    {
+      "name": "MIMO64: Show saved results",
+      "type": "debugpy",
+      "request": "launch",
+      "program": "${workspaceFolder}/mimo64_lab/run_show_results.py",
+      "cwd": "${workspaceFolder}",
+      "console": "integratedTerminal",
+      "justMyCode": false
+    },
+    {
+      "name": "MIMO64: Complete smoke pipeline",
+      "type": "debugpy",
+      "request": "launch",
+      "program": "${workspaceFolder}/mimo64_lab/run_smoke.py",
+      "cwd": "${workspaceFolder}",
+      "console": "integratedTerminal",
+      "justMyCode": false
+    },
+    {
       "name": "Working-point study: IDE settings (CUDA)",
       "type": "debugpy",
       "request": "launch",
