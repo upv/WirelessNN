@@ -17,7 +17,7 @@ import sys,runpy,time
 from pathlib import Path
 sys.path.insert(0,{str(ROOT)!r})
 from mimo64_lab import settings as S
-from mimo64_lab import lab
+from mimo64_lab import training
 S.DEVICE='cpu';S.RUN=Path(sys.argv[1]);S.PROFILE='smoke'
 S.MODEL_WIDTH=8;S.EPOCHS=1;S.SHOW_PLOTS=False
 '''
@@ -50,13 +50,13 @@ def test_stage_stop_restart_preserves_data_and_checkpoints(tmp_path, prepared, s
     preserved = {path: checksum(path) for path in paths}
     if stage == 'train':
         hook = '''
-original=lab.losses
+original=training.losses
 def pause(*args,**kwargs):
     result=original(*args,**kwargs)
     (S.RUN/'paused').write_text('training loss computed')
     time.sleep(60)
     return result
-lab.losses=pause
+training.losses=pause
 '''
     elif stage == 'evaluate_bler':
         hook = '''

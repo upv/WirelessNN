@@ -142,17 +142,17 @@ from pathlib import Path
 sys.path.insert(0,{str(ROOT)!r})
 from mimo64_lab import settings as S
 S.DEVICE='cpu';S.RUN=Path(sys.argv[1]);S.PROFILE='smoke'
-from mimo64_lab import lab
+from mimo64_lab import dataset
 '''
     entry = f"runpy.run_path({str(ROOT/'mimo64_lab/run_generate_dataset.py')!r},run_name='__main__')\n"
     pause = '''
-original=lab.write_json
+original=dataset.write_json
 def write(path,value):
     original(path,value)
     if path.parent.name=='samples' and path.name.endswith('.meta.json'):
         (S.RUN/'committed').write_text('ready')
         time.sleep(60)
-lab.write_json=write
+dataset.write_json=write
 '''
     proc = start(tmp_path, prefix + pause + entry)
     try:

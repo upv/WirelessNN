@@ -7,6 +7,12 @@ The implementation imports the surrounding WirelessNN project; this folder is
 not a standalone Python package. Use the project's PyTorch/Sionna environment.
 The writer-lock implementation currently requires Linux/POSIX.
 
+## Debugging guide
+
+See [DEBUGGING.md](DEBUGGING.md) for named IDE launch presets, breakpoint locations,
+intermediate tensor layouts and checkpoint selection. The stage modules are
+listed there; `lab.py` remains a compatibility import surface.
+
 ## Start in an IDE
 
 1. Select the project's Python interpreter with CUDA-enabled PyTorch and Sionna.
@@ -21,8 +27,9 @@ The writer-lock implementation currently requires Linux/POSIX.
    to compare the new model on the same saved test slots.
 
 The working directory does not matter. Entry files resolve project and output
-paths relative to themselves. `run_debug.py` exposes `record`, `sample`, `model`,
-`loss` and `nmse` in the IDE. Debugging computes gradients but does not update
+paths relative to themselves. `run_debug.py` returns `debug`, containing `record`, `sample`, `model`,
+`forward` and `gradient_norms`. Select `CHECKPOINT = "latest"` to inspect trained
+weights, or leave it `None` for seeded initialization. Debugging computes gradients but does not update
 weights; training uses Adam and saves the best validation checkpoint.
 
 ## Generate a large bank
