@@ -4,22 +4,17 @@ What changed in the code and the documentation, newest first. Campaign results a
 collected in [docs/RESULTS.md](docs/RESULTS.md); the current model limitations are in
 [docs/MODEL.md](docs/MODEL.md#known-limitations).
 
-## 2026-12-23 — documented signal processing
+## 2026-12-23 — GPU test failures that predate the device option
 
-- Every module of `nr_ul_sim`, the laboratories, the learned estimators, the
-  scripts, the examples and the tools now has a module docstring that places it
-  in the uplink chain, `Args` / `Returns` with tensor shapes, and step comments
-  that give the transform and its formula (DMRS despreading, LS / LMMSE
-  estimation, delay-domain windows, IRC whitening, INR scaling, max-log LLRs,
-  working-point interpolation, Wilson intervals). The terse step comments of the
-  previous entry are replaced.
-- Local refactoring only: clearer local names in `incm_oas_covariance`,
-  `wp_study.core.wilson` / `search`, `wp_study.physics.features` and
-  `denoiserx_lab.workflow.channel_statistics`; the DMRS block layout and the time
-  interpolation weights of `windowed_ce` moved into private helpers. Public
-  names, CLI options, file formats and numerical results are unchanged.
-- Source hashes stored by `ce_denoising` dataset configs and `ul_debug_lab`
-  `runtime.json` change, because they hash the edited source files.
+- `tests/test_ce_zoo_windows.py`: the soft `DelayWindow` is compared with
+  `ls_soft_window` only while the simulator's thermal floor is inactive. The
+  zoo slice has no noise variance, so the two differ whenever that floor
+  raises the median. The hard window is still compared on every slot.
+- `experiments/ce_zoo/README.md`: the soft window is no longer described as
+  bit-identical to the simulator.
+- `tests/test_dataset.py`: a warm-started working-point search may visit a
+  different number of SNR points than a cold one. The test still requires the
+  same working point and the same BER at every shared SNR point.
 
 ## 2026-12-22 — explicit simulator device
 
