@@ -20,6 +20,22 @@ it stops on the first line of the network's own `forward` during inference (e.g.
 CHEA.forward in experiments/ce_zoo/models.py). With `--break end` it stops after the
 run with `slot`, `est`, `net` and `cap` (the captured tensors) in scope. In an IDE, set
 breakpoints in those files and run this script under the debugger instead.
+
+Where the tensors come from. A learned DMRS estimator (a BlockEstimator plugin) sees
+
+    y       [B, 1, RX, T, Nfft]          received grid, guard bins included
+    h_blk   [B, 1, RX, UE, L, D, M]      LS on the DMRS, h_ls = y · conj(p) / |p|²,
+                                         OCC-despread per 4-subcarrier block (one value
+                                         per block, M = F / 4), D DMRS symbols
+    var     [B]                          LS error variance per block, N0 / 4
+    net_in  [N, 2, ...]                  N = B · RX · UE · L slices; real and imaginary
+                                         part as two channels (layout set by the plugin)
+    h_hat   [B, 1, RX, UE, L, T, F]      estimate on every used subcarrier and symbol
+
+and is compared with h_perf, the true channel in the same layout as h_hat. With rank 2
+the per-layer amplitude 1/√L makes E|h_perf|² ≈ 0.5 instead of 1.
+NMSE = E|h_hat − h|² / E|h|², shown in dB = 10·log10(NMSE), over all elements and
+then per layer and per OFDM symbol (the expectation runs over every other axis).
 """
 
 import argparse
@@ -49,6 +65,7 @@ ap.add_argument("--seed", type=int, default=1)
 ap.add_argument("--break", dest="brk", choices=("process", "model", "end"), help="drop into pdb (see above)")
 args = ap.parse_args()
 
+# The plugin file is chosen by name prefix; perfect and ls_lin always run as references.
 name = args.estimator
 plugins = tuple(str(p) for key, p in PLUGINS.items() if name.startswith(key))
 estimators = ("perfect", "ls_lin") + ((name,) if name not in ("perfect", "ls_lin") else ())
@@ -73,6 +90,10 @@ est = sim.rx.estimators[name] if name != "perfect" else None
 net = getattr(est, "net", None)
 cap = {}  # captured tensors
 
+# BlockEstimator.call(y, no) computes the despread LS blocks and hands them to
+# process(h_blk, var). Replacing process on this instance records its input and
+# output without editing the plugin; the replacement returns exactly what the
+# original returns, so the estimate is unchanged.
 if est is not None and hasattr(est, "process"):  # BlockEstimator plugins: wrap process()
     inner = est.process
 
@@ -90,6 +111,8 @@ if est is not None and hasattr(est, "process"):  # BlockEstimator plugins: wrap 
 
     est.process = process
 
+# A forward hook sees the network's own input and output; setdefault keeps the
+# first call only (a plugin may call the network once per chunk of slices).
 if isinstance(net, torch.nn.Module):  # record the network's own input and output
     def hook(_module, inputs, output):
         cap.setdefault("net_in", inputs[0].detach())
@@ -97,6 +120,9 @@ if isinstance(net, torch.nn.Module):  # record the network's own input and outpu
 
     net.register_forward_hook(hook)
 
+    # An instance attribute `forward` shadows the class method for one call, then
+    # deletes itself; the forward hook above still fires because nn.Module.__call__
+    # runs hooks around whatever self.forward is.
     if args.brk == "model":  # stop on the first line of the network's forward(), once
         fwd = type(net).forward
 
@@ -109,15 +135,18 @@ if isinstance(net, torch.nn.Module):  # record the network's own input and outpu
 
 slot = sim.generate_slot(args.slots, args.snr, 0.0)  # batch of slots, no interference
 sim.estimate_csi(slot)  # every estimator runs here
-h = slot["h_perf"]
+h = slot["h_perf"]  # [B, 1, RX, UE, L, T, F] true channel as the detector sees it
 
 
 def describe(label, t):
+    """One line: shape, real/complex and mean power E[|t|²]."""
     kind = "complex" if t.is_complex() else "real"
     print(f"  {label:12s} {str(tuple(t.shape)):30s} {kind:7s} mean |x|^2 = {t.abs().pow(2).mean().item():.3g}")
 
 
 def nmse_db(h_hat, dims=None):
+    """10·log10(E|h_hat − h|² / E|h|²): a float over all elements, or a tensor
+    over the axes left after averaging ``dims``."""
     err = (h_hat - h).abs().pow(2)
     ref = h.abs().pow(2)
     if dims is None:
@@ -146,6 +175,8 @@ print("\nNMSE [dB]")
 for est_name in estimators[1:]:
     print(f"  {est_name:14s} {nmse_db(slot['csi'][est_name][0]):7.2f}")
 
+# Per-layer NMSE averages over every axis but L; per-symbol NMSE over every axis but T.
+# Symbols far from the DMRS show the error of time interpolation (Doppler).
 dims = tuple(range(h.dim()))
 layer_dim, sym_dim = h.dim() - 3, h.dim() - 2
 by_layer = nmse_db(h_hat, tuple(d for d in dims if d != layer_dim))

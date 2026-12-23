@@ -1,4 +1,22 @@
-"""Bounded CPU/GPU probes using the repository simulator."""
+"""Bounded CPU/GPU probes using the repository simulator.
+
+Checks that the uplink chain gives the same link-level numbers on another device or
+software stack. It separates the random part (drawn once, on the CPU) from the
+deterministic receiver part (re-run on the device under test):
+
+    make   small CPU fixture: for 1 UE x rank 1, 1 x 2 and 2 x 2 at SNR -10, -5,
+           10 dB, the bits b [B, UE, Nb], channel h [B, 1, RX, UE, A, T, Nfft] and
+           received grid y [B, 1, RX, T, Nfft] of 8 slots (8 RX, 4 PRB, FFT 64),
+           written to $COMPAT_DATA_DIR/fixture.npz + fixture.json (config, N0)
+    run    on --device: channel estimation (perfect, ls_lin), L-MMSE detection and
+           LDPC decoding of every fixture slot; bit / block error counts and
+           NMSE = Σ|ĥ − h|² / Σ|h|² (float64 sums) per case, plus a precision
+           probe (one DenoiseNN training step in float32 / float16 / bfloat16)
+           and a checkpoint round trip between devices -> JSON
+    ddp    two-process gloo DistributedDataParallel step on a small DenoiseNN
+
+run_v100_check.py compares the "run" JSON of the GPU with that of the CPU.
+"""
 import argparse
 import os
 import sys
@@ -19,10 +37,12 @@ ROOT = Path(os.environ.get("COMPAT_DATA_DIR", str(REPOSITORY / "runs" / "compati
 
 
 def save(path, data):
+    """Strict JSON (NaN / inf raise) so a result file stays portable."""
     Path(path).write_text(json.dumps(data, indent=2, allow_nan=False)+'\n')
 
 
 def identity():
+    """Architecture, Python, package versions, CUDA and GPU of this host."""
     return dict(architecture=platform.machine(), python=platform.python_version(),
                 packages={p: md.version(p) for p in ('torch','sionna','numpy','scipy')},
                 cuda_runtime=torch.version.cuda, cuda_available=torch.cuda.is_available(),
@@ -33,6 +53,7 @@ def identity():
 
 
 def make_fixture():
+    """Draw the random part of the chain once on the CPU: b, h and y per case."""
     from nr_ul_sim import NRUplinkSimulator, SimConfig
     ROOT.mkdir(parents=True, exist_ok=True)
     arrays, rows = {}, []
@@ -55,6 +76,12 @@ def make_fixture():
 
 @torch.no_grad()
 def metrics(device):
+    """Deterministic receiver part on ``device`` for every fixture case.
+
+    The stored y and h replace generate_slot(), so only estimation, equalisation,
+    demapping and decoding run here. Returns one row per (case, estimator) with
+    the ErrorStats counters and the NMSE against the true effective channel.
+    """
     from nr_ul_sim import NRUplinkSimulator, SimConfig
     from nr_ul_sim.metrics import ErrorStats
     rows=json.loads((ROOT/'fixture.json').read_text())
@@ -81,6 +108,14 @@ def metrics(device):
 
 
 def precision_and_checkpoint(device):
+    """One Adam step of the shipped DenoiseNN per dtype, then a checkpoint round trip.
+
+    float16 runs under autocast with a GradScaler and may retry up to 8 times
+    while the scaler backs off from overflowing gradients; bfloat16 is skipped
+    when the GPU has no native support; the CPU tests float32 only. The
+    checkpoint part saves the model, loads it on the CPU, restores it on
+    ``device`` and checks the parameters are bit-identical.
+    """
     from nr_ul_sim.paper_ce import DenoiseNN
     checkpoint=torch.load(REPOSITORY/'models/paper_ce/denoise_nn.pt',map_location='cpu',weights_only=True)
     rng=np.random.default_rng(42)
@@ -136,6 +171,9 @@ def precision_and_checkpoint(device):
 
 
 def ddp_worker(rank,world,path,output):
+    """One DDP SGD step per process on different inputs; all ranks must end with
+    the same parameters (gradients are all-reduced), and rank 0 checks that the
+    unwrapped module's state dict loads into a plain DenoiseNN and back."""
     import torch.distributed as dist
     from torch.nn.parallel import DistributedDataParallel
     from nr_ul_sim.paper_ce import DenoiseNN

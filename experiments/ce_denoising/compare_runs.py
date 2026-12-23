@@ -1,4 +1,11 @@
 """Compare independent cohorts and frozen pilot/large fits on the same test set."""
+# (The docstring above is also the --help text, so the module notes are comments.)
+#
+# Two generate.py datasets: a small "pilot" one and a large one with disjoint seeds.
+# The linear fits of the pilot run (analyze.py artifacts) are frozen and applied to the
+# large test split, so the effect of the training-set size is measured on the same
+# channels, paired by record ID. Three pilot test records are replayed first to prove
+# that the frozen fits reproduce the stored pilot metrics.
 from __future__ import annotations
 
 import argparse
@@ -18,6 +25,7 @@ from .losses import symbol_bce
 
 
 def load_metrics(path):
+    """Per-record metrics CSV of analyze.py, numeric columns converted back."""
     with Path(path).open() as f:
         rows = list(csv.DictReader(f))
     for row in rows:
@@ -46,12 +54,14 @@ def paired_change(before, after, metric):
 
 
 def load_fits(artifacts):
+    """The ridge and wiener ``linear_fit`` dicts saved in linear_fits.npz."""
     with np.load(artifacts / 'linear_fits.npz', allow_pickle=False) as data:
         return {name: {k[len(name)+1:]: data[k] for k in data.files if k.startswith(name+'_')}
                 for name in ('ridge', 'wiener')}
 
 
 def frozen_metrics(root, rows, fits, selection):
+    """MSE and BCE of the frozen ridge / LMMSE fits on ``rows`` (as in analyze.evaluate)."""
     metrics = []
     for i, row in enumerate(rows, 1):
         a = load_sample(root, row, ('ls_pilots', 'h_true', 'y', 'x_tx', 'data_mask'))
@@ -72,6 +82,7 @@ def frozen_metrics(root, rows, fits, selection):
 
 
 def with_bce_ci(rows):
+    """``summarize`` per method plus a bootstrap interval of the mean BCE."""
     result = summarize(rows)
     for group in result:
         group['bce_ci95'] = bootstrap_interval([r['bce'] for r in rows if r['method']==group['method']])

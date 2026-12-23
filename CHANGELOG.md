@@ -4,6 +4,23 @@ What changed in the code and the documentation, newest first. Campaign results a
 collected in [docs/RESULTS.md](docs/RESULTS.md); the current model limitations are in
 [docs/MODEL.md](docs/MODEL.md#known-limitations).
 
+## 2026-12-23 — documented signal processing
+
+- Every module of `nr_ul_sim`, the laboratories, the learned estimators, the
+  scripts, the examples and the tools now has a module docstring that places it
+  in the uplink chain, `Args` / `Returns` with tensor shapes, and step comments
+  that give the transform and its formula (DMRS despreading, LS / LMMSE
+  estimation, delay-domain windows, IRC whitening, INR scaling, max-log LLRs,
+  working-point interpolation, Wilson intervals). The terse step comments of the
+  previous entry are replaced.
+- Local refactoring only: clearer local names in `incm_oas_covariance`,
+  `wp_study.core.wilson` / `search`, `wp_study.physics.features` and
+  `denoiserx_lab.workflow.channel_statistics`; the DMRS block layout and the time
+  interpolation weights of `windowed_ce` moved into private helpers. Public
+  names, CLI options, file formats and numerical results are unchanged.
+- Source hashes stored by `ce_denoising` dataset configs and `ul_debug_lab`
+  `runtime.json` change, because they hash the edited source files.
+
 ## 2026-12-22 — explicit simulator device
 
 - `SimConfig.device` / `--device`: `auto` (default, unchanged behaviour: CUDA when it

@@ -1,4 +1,12 @@
 """Error counting and the working point (SNR where an error rate crosses a target).
+
+Last stage of the uplink chain (... -> LDPC -> metrics). The simulator feeds
+every decoded batch into one :class:`ErrorStats` per curve and SNR point,
+collects the points of a curve in a :class:`SweepResult` and finds its working
+points with :func:`working_point_snr`.
+
+    BER  = bit errors / transmitted TB bits
+    BLER = erroneous transport blocks / transport blocks   (one TB per UE and slot)
 """
 
 from __future__ import annotations
@@ -18,6 +26,11 @@ class ErrorStats:
     num_blocks: int = 0
 
     def update(self, b, b_hat) -> None:
+        """Add one batch: ``b``, ``b_hat`` are ``[B, UE, Nb]`` numpy arrays.
+
+        A block is a (slot, UE) transport block; it is in error if any of its
+        ``Nb`` bits differs.
+        """
         diff = b != b_hat
         self.bit_errors += int(diff.sum())
         self.num_bits += int(diff.size)
@@ -27,13 +40,16 @@ class ErrorStats:
 
     @property
     def ber(self) -> float:
+        """Bit error rate; 1.0 before any bit was counted."""
         return 1.0 if self.num_bits == 0 else self.bit_errors / self.num_bits
 
     @property
     def bler(self) -> float:
+        """Block (TB) error rate; 1.0 before any block was counted."""
         return 1.0 if self.num_blocks == 0 else self.block_errors / self.num_blocks
 
     def as_dict(self) -> dict:
+        """``{"ber", "bler", "bit_errors", "num_bits", "block_errors", "num_blocks"}``."""
         return {
             "ber": self.ber,
             "bler": self.bler,
@@ -46,7 +62,12 @@ class ErrorStats:
 
 @dataclass
 class SweepResult:
-    """One BER/BLER curve over the SNR list, with its working points."""
+    """One BER/BLER curve over the SNR list, with its working points.
+
+    ``ber``, ``bler`` and ``stats`` (``ErrorStats.as_dict()`` per point) are
+    aligned with ``snr_db``; a working point is ``None`` when the target is
+    never reached.
+    """
 
     snr_db: list[float] = field(default_factory=list)
     ber: list[float] = field(default_factory=list)
@@ -56,6 +77,7 @@ class SweepResult:
     working_point_bler_db: float | None = None
 
     def as_dict(self) -> dict:
+        """The curve as stored in the result JSON (same keys as the fields)."""
         return {
             "snr_db": self.snr_db,
             "ber": self.ber,
@@ -70,6 +92,19 @@ def working_point_snr(snr_db, ber, target: float = 0.01) -> float | None:
     """SNR where a BER or BLER curve crosses ``target`` (log interpolation).
 
     None if never crossed. Works for any monotone-in-expectation error rate.
+
+    The points are sorted by SNR and rates clipped to ``[1e-12, 1]`` (so zero
+    errors stay finite in log scale). Cases:
+
+    * every point above ``target``: ``None``;
+    * every point at or below ``target``: the lowest SNR (the working point
+      lies at or below the start of the sweep);
+    * otherwise the first segment ``[s_i, s_{i+1}]`` whose log10 rates bracket
+      log10(target), linearly interpolated in (SNR dB, log10 rate):
+      s = s_i + (log t - log r_i) / (log r_{i+1} - log r_i) · (s_{i+1} - s_i).
+
+    The final fallback (closest point) is not reachable for finite input,
+    since the two checks above guarantee a bracketing segment.
     """
     snr = np.asarray(snr_db, dtype=float)
     ber = np.clip(np.asarray(ber, dtype=float), 1e-12, 1.0)

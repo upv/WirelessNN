@@ -6,6 +6,13 @@ import torch
 
 
 class CEDataset(torch.utils.data.Dataset):
+    """Records of one split of a generate.py dataset.
+
+    Item: ``input`` = h_ls [RX, T, F] (Sionna LS + linear interpolation), ``target`` =
+    h_true [RX, T, F], ``id``; with ``include_bce`` also y [RX, T, F], x_tx and
+    data_mask [T, F], the modulation and disturbance_variance = N0 · (1 + INR) per RE.
+    """
+
     def __init__(self, root, split='train', include_bce=False):
         self.root = Path(root)
         self.rows = [json.loads(s) for s in (self.root/'index.jsonl').read_text().splitlines() if s]

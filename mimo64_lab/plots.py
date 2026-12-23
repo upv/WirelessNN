@@ -5,6 +5,14 @@ from pathlib import Path
 
 
 def show_results(directory, show=True):
+    """Write directory/plots.html from the saved PNGs and optionally show them.
+
+    With ``show`` and an interactive backend, one window per
+    (family, modulation) shows the BLER and NMSE images side by side.
+
+    Returns:
+        Path of plots.html.
+    """
     import matplotlib
     import matplotlib.pyplot as plt
 

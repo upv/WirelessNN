@@ -7,6 +7,23 @@ working-point loss against perfect CSI — the number that matters at link level
 
 A couple of minutes on a CPU (8 PRB). The trained estimators (denoise_nn, lmmse_data,
 a_mmse, ...) are added automatically when models/paper_ce is present.
+
+All estimators start from the same least-squares (LS) values on the DMRS resource
+elements, h_ls = y · conj(p) / |p|², despread over the orthogonal cover code of each
+CDM group, and differ in how they denoise them and fill in the data REs:
+
+    ls_nn, ls_lin, ls_lin_time_avg   nearest / linear interpolation; time_avg averages
+                                     the DMRS symbols instead of interpolating in time
+    lmmse_ce, lmmse_exp              LMMSE with a scenario-matched (genie) or an
+                                     exponential power-delay-profile prior
+    ls_hard_window, ls_soft_window   delay-domain window on the LS taps (windowed_ce)
+    ls_fir                           static frequency FIR smoothing (EqDeepRx baseline)
+    denoise_nn, lmmse_data, a_mmse   trained on simulator channels (paper_ce)
+
+Metric of part 1: NMSE = E|h_hat − h|² / E|h|² over every RE, antenna, UE and layer,
+in dB = 10·log10(NMSE). Part 2 measures what the link actually loses. The detector
+also uses each estimator's reported error variance (added to N0 in its noise
+covariance), so the ranking need not follow part 1 exactly.
 """
 
 import sys
@@ -44,6 +61,9 @@ cfg = SimConfig(
 sim = NRUplinkSimulator(cfg)
 
 # --- 1) NMSE of the estimate itself ----------------------------------------------
+# One batch of 16 slots per SNR, without interference. h_perf and every h_hat are
+# [B, 1, RX, UE, L, T, F]: guard bins removed, so the error is measured only where
+# the detector uses the estimate.
 print("Channel-estimation NMSE [dB]")
 print(f"  {'estimator':16s}" + "".join(f"{f'SNR {s:g} dB':>12s}" for s in NMSE_SNR_DB))
 nmse = {name: [] for name in ESTIMATORS if name != "perfect"}
@@ -59,6 +79,7 @@ for name, values in nmse.items():
     print(f"  {name:16s}" + "".join(f"{v:12.1f}" for v in values))
 
 # --- 2) what it costs at link level ----------------------------------------------
+# Full SNR sweep with the IRC receiver; loss = WP(estimator) − WP(perfect CSI) [dB].
 campaign = sim.run()
 curves = campaign["iot"]["0.0"]          # one receiver, many estimators -> keys are estimator names
 ref = curves["perfect"]["working_point_db"]

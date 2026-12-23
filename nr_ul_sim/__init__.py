@@ -23,6 +23,12 @@ Built on top of the simulator:
     random_channels, random_campaign, wp_search
                                    random-channel campaign with censored WP search
 
+Uplink chain of one slot, and the module of each stage:
+
+    TX (pusch) -> channel (channels) -> noise / interference (interference)
+    -> CE (channel_estimation, windowed_ce, paper_ce) -> detection, demapping,
+    LDPC (receivers) -> BER / BLER, working point (metrics)
+
 docs/TUTORIAL.md and docs/ARCHITECTURE.md describe all of it.
 """
 

@@ -1,4 +1,27 @@
-"""Generate immutable channel/sample shards and verify saved inputs."""
+"""Generate immutable channel/sample shards and verify saved inputs.
+
+Data stage of the MIMO64 laboratory (TX -> channel -> noise -> LS front end).
+``generate`` walks the plan of ``configuration.rows_with_split``; per channel
+drop it creates (or verifies) the frozen OFDM channel and, per SNR, one shard
+of ``slots`` slots transmitted through that same channel:
+
+    RUN/channels/<channel_id>/channel.npz      full H [1, 1, RX, UE, A, T, Nfft]
+    RUN/channels/<channel_id>/effective.npz    h_true [1, 1, RX, UE, L, T, F]
+    RUN/samples/<key>.npz                      one shard (fields below)
+    RUN/manifest.json                          spec, all records, complete=True
+
+Shard fields (from ``denoiserx_lab.workflow.capture``), B = slots:
+    y             [B, 1, RX, T, F]           received grid, guards removed
+    h_ls          [B, 1, RX, UE, L, D, M]    CDM-despread LS per 4-subcarrier block
+    ls_variance   [B]                        mean LS error variance
+    noise_var     scalar                     N0 = 10^(-SNR_dB/10)
+    x_data        [B, UE, L, Ndata]          unit-energy layer-mapped data symbols
+    data_bits, coded_bits, payload_bits      Gray bits of x_data, LDPC codeword,
+                                             TB payload [B, UE, Nb]
+    data_mask     [UE, L, T, F]              True on data REs
+    dmrs_symbols  [D]                        DMRS symbol indices
+Every shard of a channel shares effective.npz, so h_true is stored once.
+"""
 
 import os
 
@@ -31,19 +54,30 @@ def save_npz(path, tensors):
 
 
 def generate(dataset=True):
-    """Resume checksum-verified shards while holding exclusive writer ownership."""
+    """Resume checksum-verified shards while holding exclusive writer ownership.
+
+    Args:
+        dataset: False only creates/verifies the channel bank (no shards, no
+            manifest).
+
+    Returns:
+        The RUN directory.
+    """
     root = initialize()
     with lock(root, recover_dead_local=S.RECOVER_DEAD_LOCAL_LOCK):
         spec = check_spec(root)
         records = []
         # Channel-group splitting happens before payload/noise trials.
         for row, split in rows_with_split(spec["config"]):
+            # Frozen per-drop channel (unit mean power per UE), created or
+            # loaded and checksum-verified.
             sim, meta = channel(spec["config"], row, root)
             if not dataset:
                 continue
             folder = root / "samples"
             folder.mkdir(exist_ok=True)
             # Store effective H once per channel; each shard refers to its hash.
+            # h_true = H on used subcarriers · W · 1/√L, [1, 1, RX, UE, L, T, F].
             effective = root / "channels" / row["channel_id"] / "effective.npz"
             effective_meta = effective.with_suffix(".meta.json")
             if effective_meta.exists():
@@ -53,6 +87,9 @@ def generate(dataset=True):
                 save_npz(effective, {"h_true": sim.true_channel(sim.h_frozen)})
                 write_json(effective_meta, dict(sha256=checksum(effective)))
             # Deterministic identity/seeds make interrupted shard generation repeatable.
+            # The shard key hashes (row id, SNR, slots); its first 32 bits seed
+            # torch, NumPy and Sionna, so payload and noise of a shard do not
+            # depend on which other shards were generated before.
             for snr in spec["snrs"]:
                 key = digest([row["id"], snr, spec["slots"]])[:24]
                 path = folder / f"{key}.npz"
@@ -68,6 +105,8 @@ def generate(dataset=True):
                     import sionna.phy
 
                     sionna.phy.config.seed = seed
+                    # Fresh TBs through the frozen channel plus AWGN, then the
+                    # LS front end at the DMRS (see the module docstring).
                     sample = capture(sim, spec["slots"], snr)
                     sample.pop("h_true")  # The shared effective.npz already stores it.
                     save_npz(path, sample)
@@ -102,7 +141,11 @@ def generate(dataset=True):
 
 
 def load_sample(root, record):
-    """Verify both stored files and move numeric arrays to the selected device."""
+    """Verify both stored files and move numeric arrays to the selected device.
+
+    Returns the shard fields of the module docstring plus "h_true" from the
+    shared effective.npz, all as tensors on settings.DEVICE.
+    """
     result = {}
     for key, sha in (("file", "sha256"), ("effective", "effective_sha256")):
         path = root / record[key]

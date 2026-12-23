@@ -1,4 +1,9 @@
-"""Write portable metric tables and figures; no simulation or device access."""
+"""Write portable metric tables and figures; no simulation or device access.
+
+Output side of ``evaluation``: bler.csv / nmse.csv, one BLER and one NMSE
+plot per (channel family, modulation) with a curve per estimator and UE,
+and REPORT.md describing how the metrics were counted.
+"""
 
 import csv
 
@@ -28,7 +33,12 @@ def select_curve(rows, family, modulation, estimator, ue):
 
 
 def plot_metric(output, rows, family, modulation, metric):
-    """Render one family/modulation; NMSE flooring is strictly display-only."""
+    """Render one family/modulation; NMSE flooring is strictly display-only.
+
+    Writes output/<metric>_<family>_<modulation>.png. NMSE values below
+    -120 dB, and the null dB value of perfect CSI (zero error), are drawn
+    at the -120 dB floor.
+    """
     import matplotlib.pyplot as plt
 
     figure, axis = plt.subplots(figsize=(7, 4))

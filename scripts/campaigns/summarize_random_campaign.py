@@ -11,6 +11,16 @@ Writes into the campaign directory:
                   (wp_lower_db, wp_upper_db; empty = open end) for an
                   interval-censored regression, plus the parameters
     summary.md    progress, ETA, censoring rates, CE loss per model and estimator
+
+Column naming: run parameters as is (``BASE_KEYS``), per-UE / per-interferer
+scalars as ``ue<i>_*`` / ``int<i>_*``, measured channel features as ``feat_*``,
+per estimator ``<name>_status``, ``_reason``, ``_wp_db``, ``_wp_lower_db``,
+``_wp_upper_db``, ``_nonmonotone`` and ``_ce_loss_db``. The CE loss is
+WP(estimator) - WP(perfect CSI) of the same configuration (same slots), empty
+unless both labels are ``ok``. In the long table an estimator's censored
+working point is the interval (wp_lower_db, wp_upper_db]: ``ok`` gives the
+bracket, ``right_censored`` an empty upper end, ``left_censored`` an empty
+lower end (the target of e.g. XGBoost ``survival:aft``).
 """
 
 from __future__ import annotations
@@ -34,6 +44,7 @@ BASE_KEYS = ["id", "seed", "channel", "num_ue", "rank", "num_layers_total", "mod
 
 
 def load_records(out: Path) -> list[dict]:
+    """Records of every worker sorted by id; the last line per id wins, broken lines are skipped."""
     recs = {}
     for f in sorted((out / "results").glob("worker_*.jsonl")):
         for line in open(f):
@@ -49,6 +60,7 @@ def load_records(out: Path) -> list[dict]:
 
 
 def scalar_items(d: dict, prefix: str):
+    """Yield ``(prefix + key, value)`` for the scalar entries of ``d`` (bools as 0 / 1)."""
     for k, v in d.items():
         if isinstance(v, bool):
             yield f"{prefix}{k}", int(v)
@@ -57,6 +69,12 @@ def scalar_items(d: dict, prefix: str):
 
 
 def base_row(r: dict) -> dict:
+    """Estimator-independent columns of one record.
+
+    Adds the MCS index, the max / mean over UEs of the delay spread (CDL draw
+    or 38.901 LSP) and speed, the flattened UE / interferer / feature scalars,
+    the number of SNR points searched and the run time.
+    """
     row = {k: r.get(k) for k in BASE_KEYS}
     row["mcs_index"] = r["mcs"][1]
     ues = r["ue"]
@@ -76,6 +94,7 @@ def base_row(r: dict) -> dict:
 
 
 def main(out: Path) -> int:
+    """Write ``wp_wide.csv``, ``wp_long.csv`` and ``summary.md`` into the campaign directory."""
     recs = load_records(out)
     plan_n = sum(1 for _ in open(out / "plan.jsonl"))
     if not recs:
@@ -113,6 +132,8 @@ def main(out: Path) -> int:
             long_rows.append(lr)
         wide.append(row)
 
+    # CSV columns: union of the keys in first-seen order (records differ in
+    # the number of UEs / interferers); None is written as an empty cell.
     for name, rows in (("wp_wide.csv", wide), ("wp_long.csv", long_rows)):
         cols = []
         for rr in rows:
@@ -128,6 +149,8 @@ def main(out: Path) -> int:
     # ---------------- report
     lines = [f"# Random-channel campaign: {len(recs)} / {plan_n} configurations",
              "", f"Generated {time.strftime('%F %T')}.", ""]
+    # ETA = remaining configurations × mean time per configuration / workers,
+    # the number of workers taken from the number of log files.
     times = np.array([r["timing_s"]["total"] for r in recs])
     logs = sorted((out / "logs").glob("worker_*.log"))
     workers = max(len(logs), 1)

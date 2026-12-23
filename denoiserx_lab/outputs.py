@@ -1,4 +1,24 @@
-"""Locked output reuse and reversible cleanup for laboratory artifacts."""
+"""Locked output reuse and reversible cleanup for laboratory artifacts.
+
+Every DenoiseRx laboratory step (channel bank, dataset, statistics) reads
+source directories and writes one output directory. This module provides:
+
+* :func:`disjoint`: outputs and inputs must not be equal or nested.
+* :func:`source_lock`: hold the writer lock of a source while reading it, so
+  it cannot change mid-read.
+* :func:`output_directory`: hold the writer lock of the output and apply the
+  ``existing`` policy: ``error`` (refuse a non-empty directory), ``reuse``
+  (channel banks only; saved channels are verified and kept) or ``archive``
+  (move the previous contents to a sibling ``<name>.archive-<UTC stamp>-<id>``
+  directory; nothing is deleted).
+
+Ownership evidence is never moved or removed: the root ``.writer.lock`` stays,
+and other tools' markers (workers.lock, .workers.lock, .writer.recovery) or an
+interrupted archive (``.archive-in-progress.json``) stop the operation for
+manual inspection. An output directory is tagged with
+``.denoiserx-output.json`` = {"schema": 1, "kind": kind}; only recognised
+directories of the same kind are reused or archived.
+"""
 from contextlib import contextmanager
 from datetime import datetime, timezone
 import json
@@ -22,12 +42,14 @@ def disjoint(output, *sources):
 
 
 def _check_markers(root):
+    """Refuse to continue while a foreign ownership marker or an unfinished archive is present."""
     for name in ("workers.lock", ".workers.lock", ".writer.recovery", PENDING):
         if (root / name).exists() or (root / name).is_symlink():
             raise RuntimeError(f"Protected marker exists: {root / name}; inspect before proceeding")
 
 
 def _recognized(root, kind):
+    """True if ``root`` holds laboratory output of ``kind`` (tagged, or in the original untagged layout)."""
     marker = root / MARKER
     if marker.is_file() and not marker.is_symlink():
         return json.loads(marker.read_text()) == dict(schema=1, kind=kind)
@@ -46,6 +68,7 @@ def _recognized(root, kind):
 
 @contextmanager
 def source_lock(path):
+    """Hold the writer lock of an existing, real (non-symlink) source directory while it is read."""
     root = Path(path)
     if not root.is_dir() or root.is_symlink():
         raise ValueError(f"Expected a real source directory: {root}")
@@ -56,7 +79,16 @@ def source_lock(path):
 
 @contextmanager
 def output_directory(path, kind, existing="error"):
-    """Archive contents under the same writer lock; never delete ownership evidence."""
+    """Archive contents under the same writer lock; never delete ownership evidence.
+
+    Args:
+        path: output directory (created if missing; must not be a symlink).
+        kind: "channels", "dataset" or "statistics".
+        existing: "error", "archive", or "reuse" (channels only).
+
+    Yields:
+        the locked output directory, tagged with :data:`MARKER`.
+    """
     if existing not in ("error", "reuse", "archive") or (existing == "reuse" and kind != "channels"):
         raise ValueError("Use error/archive, or reuse for a channel bank")
     root = Path(path)
@@ -80,6 +112,9 @@ def output_directory(path, kind, existing="error"):
             archive = root.with_name(f"{root.name}.archive-{stamp}-{uuid.uuid4().hex[:8]}")
             archive.mkdir(exist_ok=False)
             # If interrupted mid-move, preserve both sides and require inspection.
+            # The PENDING record lists the archive path and the files to move; it
+            # is removed only after every rename succeeded, and while it exists
+            # _check_markers blocks every later run on this directory.
             write_json(root / PENDING, dict(archive=str(archive.resolve()), files=[p.name for p in children]))
             for child in children:
                 child.rename(archive / child.name)

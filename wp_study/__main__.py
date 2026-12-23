@@ -1,4 +1,30 @@
 """Run with python -m wp_study; all durable artifacts use relative paths."""
+# The docstring above is the argparse description (``--help``); keep it short.
+#
+# Command-line driver of the frozen-channel BLER working-point study.
+#
+# Stages (positional argument):
+#   init      write study.json (pinned configuration) and plan.json;
+#   generate  draw and save every planned channel group, no BLER search;
+#   measure   run the BLER search on already saved channels only;
+#   all       generate missing channels and measure, then train and report;
+#   train     (re)fit the per-estimator working-point models;
+#   report    rebuild report.html, working_points.csv and csi_penalty.csv;
+#   merge     import complete channels/results from other output directories.
+#
+# Output directory layout (paths relative to --out):
+#   study.json, plan.json               configuration pin and deterministic plan
+#   channels/<channel_id>/channel.npz   frozen OFDM grid h plus raw CIR (a, tau)
+#   channels/<channel_id>/channel.json  checksum, generation spec, features
+#   probes/<id>.json                    per-SNR error counts (resume cache)
+#   results/<id>.json                   finished search of one row
+#   failures/<id>.json                  last error of a row, removed on success
+#   models/<estimator>/, model_status.json, report.html, *.csv
+#
+# Concurrency: one writer per output directory, enforced by
+# wp_study.locking.lock. Parallel work is split by --shard-index/--shard-count
+# over channel groups, each shard in its own output directory, and combined
+# with the merge stage.
 from __future__ import annotations
 
 import argparse
@@ -15,6 +41,7 @@ from .locking import lock
 
 
 def initialize(root, cfg):
+    """Pin the output directory to one configuration (first call) or verify the pin."""
     path = root/"study.json"
     if path.exists():
         existing = read_json(path)
@@ -26,7 +53,16 @@ def initialize(root, cfg):
 
 
 def merge(root, sources, cfg):
-    """Copy validated complete artifacts; conflicting scientific results are errors."""
+    """Copy validated complete artifacts; conflicting scientific results are errors.
+
+    Each source is locked while it is read and must have the identical
+    configuration. Channels are copied after a checksum check; a channel ID
+    present on both sides must have the same checksum (bitwise identical
+    realisation), otherwise the results would refer to different channels.
+    Results must match their plan row field by field and refer to the merged
+    channel's checksum; an existing result must be identical. Probe caches are
+    not merged.
+    """
     allowed = {r["id"]: r for r in plan(cfg)}
     for source in sources:
         source = Path(source).resolve()
@@ -65,6 +101,10 @@ def merge(root, sources, cfg):
 
 
 def main(argv=None):
+    """Parse arguments, take the writer lock on --out and run the requested stage.
+
+    Returns 1 if any row failed (details in failures/<id>.json), else 0.
+    """
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("stage", choices=["init", "generate", "measure", "train", "report", "all", "merge"])
     parser.add_argument("--config", type=Path, help="Required for a new study; otherwise read from output")
@@ -100,8 +140,12 @@ def main(argv=None):
             from .report import report
             completed = 0
             for row in plan(cfg):
+                # Sharding is by channel group, so all modulations and CSI
+                # variants of one channel are handled (and paired) by one worker.
                 if int(row["channel_id"], 16) % args.shard_count != args.shard_index:
                     continue
+                # Resume: a finished result is skipped after checking that its
+                # channel is still the one it was measured on.
                 result_path = root/"results"/(row["id"]+".json")
                 if args.stage != "generate" and result_path.exists():
                     existing = read_json(result_path)
@@ -110,6 +154,8 @@ def main(argv=None):
                     if existing["channel_sha256"] != meta["sha256"] or checksum(meta_path.with_name("channel.npz")) != meta["sha256"]:
                         raise ValueError("Completed result has a corrupt or replaced channel")
                     continue
+                # Generate-only: a channel group is done once its metadata exists
+                # and still matches the configuration and the saved data.
                 if args.stage == "generate" and (root/"channels"/row["channel_id"]/"channel.json").exists():
                     meta_path = root/"channels"/row["channel_id"]/"channel.json"
                     meta = read_json(meta_path)
@@ -119,6 +165,9 @@ def main(argv=None):
                     continue
                 print(f"{args.stage}: {row['channel']} {row['scenario']} {row['modulation']} {row['estimator']} {row['id']}", flush=True)
                 start = time.monotonic()
+                # One row: load or create its channel, run the BLER search on
+                # it, store the result and refresh models and report. A failure
+                # is recorded and the loop continues with the next row.
                 try:
                     sim, meta = channel(cfg, row, root, create=args.stage != "measure")
                     if args.stage != "generate":
@@ -137,6 +186,7 @@ def main(argv=None):
                     errors += 1
                     write_json(root/"failures"/(row["id"]+".json"), dict(id=row["id"], error=type(exc).__name__, message=str(exc)))
                     print(f"FAILED {row['id']}: {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
+                # --limit counts rows attempted in this invocation (successes and failures).
                 completed += 1
                 if args.limit and completed >= args.limit:
                     break

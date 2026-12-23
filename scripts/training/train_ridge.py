@@ -2,6 +2,20 @@
 """Fit the scalar-feature ridge baseline and dump pipeline + analysis.
 
     .venv/bin/python scripts/training/train_ridge.py dataset/run5000 models/ridge
+
+The regression target is the working point wp_<receiver> of each dataset record, the
+SNR [dB] where that receiver's coded BER crosses target_ber; records where it was not
+reached (NaN) are left out. The inputs are scalars only, never the channel tensor:
+the channel summaries stored by the dataset builder, scenario knobs (IoT and IoT²,
+layer counts, speed, delay spread with the median filled in for UMi/UMa,
+interferers, bits per symbol, code rate) and one-hot channel-family flags.
+
+nr_ul_sim.ridge.RidgePipeline.fit does the work: a split by scenario_id (20 % of the
+channel realisations held out, so all modulation records of one channel are on the
+same side), standardisation with the training mean and std plus a constant column,
+and per receiver the ridge solution w = (XᵀX + αI)⁻¹ Xᵀy (the constant column is
+penalised too), with α picked on an inner channel-grouped validation split. This script saves the pipeline, the metrics on both sides of the
+split, a text report and a figure for the L-MMSE receiver (TARGET).
 """
 
 from __future__ import annotations
@@ -25,6 +39,8 @@ TARGET = "lmmse"
 
 
 def report(pipe: RidgePipeline, metrics: dict) -> str:
+    """Text summary: RMSE / MAE / R² / bias / p90 per receiver and the largest
+    standardised L-MMSE weights (dB of working point per σ of the feature)."""
     lines = [
         "Ridge working-point model (scalar features only, no H tensor)",
         f"features: {len(pipe.feature_names)}  receivers: {', '.join(pipe.receivers)}",
@@ -65,6 +81,10 @@ def report(pipe: RidgePipeline, metrics: dict) -> str:
 
 
 def figure(pipe: RidgePipeline, data: dict, out: Path) -> None:
+    """Four panels for TARGET: coefficients, prediction vs truth on the held-out
+    channels, residual vs IoT, residual per channel family and modulation."""
+    # Held-out records: test channel realisations with a reached working point.
+    # resid = prediction − true working point [dB].
     y = np.asarray(data[f"wp_{TARGET}"], dtype=float)
     pred = pipe.predict(data, TARGET)
     keep = np.isfinite(y)
@@ -126,6 +146,8 @@ def figure(pipe: RidgePipeline, data: dict, out: Path) -> None:
 
 
 def main(argv: list[str]) -> int:
+    """Fit, save pipeline.npz / coefficients.csv, then metrics.json, analysis.txt and
+    analysis.png into the output directory (argv: dataset path, output directory)."""
     src = Path(argv[1] if len(argv) > 1 else "dataset/run5000")
     dst = Path(argv[2] if len(argv) > 2 else "models/ridge")
     data = load_dataset(src)

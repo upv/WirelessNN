@@ -11,6 +11,21 @@ odd-indexed bits the imaginary one, and |x_hat - s|^2 splits into a real and an
 imaginary term. The imaginary factor cancels in the LLR of a real-axis bit, so the
 exact LLR over M points reduces to an LLR over sqrt(M) PAM levels per axis. Both
 losses use that form: 8 levels instead of 64 points for 64QAM.
+
+Place in the uplink chain: a training loss on the equalised symbols (after
+detection, before demapping/LDPC); it scores an estimate by the bit decisions a
+soft demapper would make from it, not by the Euclidean error.
+
+Per axis, with PAM levels ``a_l`` (unit-energy QAM: ``a_l = pam_l / √E``,
+``E = 2, 10, 42`` for QPSK, 16QAM, 64QAM) and complex noise variance σ²:
+
+    LLR_j = logsumexp_{l: b_j(l)=1} (-(x̂ - a_l)² / σ²) - logsumexp_{l: b_j(l)=0} (-(x̂ - a_l)² / σ²)
+
+exact log-sum-exp, not max-log. σ² is the variance of the complex noise, so
+each axis sees σ²/2 and the exponent ``-(x̂ - a)²/σ²`` is the exact per-axis
+Gaussian log-likelihood. The loss is the binary cross-entropy with the LLRs as
+logits, ``BCE = -[b log σ(LLR) + (1 - b) log(1 - σ(LLR))]`` (σ(.) the
+logistic function), averaged over all bits.
 """
 
 from __future__ import annotations
@@ -24,6 +39,7 @@ import torch.nn.functional as F
 
 MODULATIONS = ("qpsk", "qam16", "qam64")
 _BITS_PER_AXIS = {"qpsk": 1, "qam16": 2, "qam64": 3}
+# Mean energy of the unnormalised odd-integer constellation (38.211 5.1: 1/√2, 1/√10, 1/√42).
 _ENERGY = {"qpsk": 2.0, "qam16": 10.0, "qam64": 42.0}
 _MAX_LEVELS = 8      # 64QAM: 2**3 PAM levels per axis
 _MAX_AXIS_BITS = 3
@@ -98,13 +114,24 @@ def complex_bce_batched(
 
 def _batched_core(est_re, est_im, tx_re, tx_im, nv, codes, sym_dims, symbols_per_record,
                   levels, level_valid, level_bits, bit_valid):
-    """Real-valued, sync-free body of ``complex_bce_batched`` (``torch.compile``-able)."""
+    """Real-valued, sync-free body of ``complex_bce_batched`` (``torch.compile``-able).
+
+    ``est_*``/``tx_*``: real ``[B, ...]``; ``codes [B]`` modulation index per
+    record; the tables are those of ``_axis_tables``. Returns the scalar mean BCE
+    over the valid bits of both axes.
+    """
+    # Per-record PAM tables, broadcast over the symbol dims:
+    # lv, lv_valid [B, 1.., 8]; lb [B, 1.., 3, 8]; b_valid [B, 1.., 3].
     expand = (codes.shape[0],) + (1,) * sym_dims
     lv = levels[codes].reshape(*expand, _MAX_LEVELS)
     lv_valid = level_valid[codes].reshape(*expand, _MAX_LEVELS)
     lb = level_bits[codes].reshape(*expand, _MAX_AXIS_BITS, _MAX_LEVELS)
     b_valid = bit_valid[codes].reshape(*expand, _MAX_AXIS_BITS)
 
+    # Sum of the per-bit BCE over the real and the imaginary axis. Padded bit rows
+    # (e.g. bits 1, 2 of a QPSK record) have no level with bit 1, so their LLR is
+    # -inf; they are replaced by 0 before the BCE and their loss is dropped.
+    # The mean divides by the true bit count, 2 · k_axis(record) · symbols, summed.
     total = est_re.new_zeros(())
     for est, tx in ((est_re, tx_re), (est_im, tx_im)):
         logits, target = _axis_logits(est, tx, nv, lv, lv_valid, lb)        # [B, ..., 3]
@@ -160,6 +187,12 @@ def _axis_logits(est, tx, noise_var, levels, level_valid, level_bits):
     ``est``/``tx``: real ``[...]``; ``noise_var`` broadcastable to them;
     ``levels``/``level_valid``: ``[..., L]`` (broadcastable); ``level_bits``: ``[..., J, L]``.
     Returns ``(logits, target)`` of shape ``[..., J]``.
+
+    Here ``L`` is the number of PAM levels and ``J`` the bits per axis. The
+    log-likelihood of level ``l`` is ``-(est - a_l)² / noise_var`` (invalid
+    padded levels: -inf); ``logits[j]`` is the exact log-sum-exp LLR
+    ``log Σ_{b_j=1} - log Σ_{b_j=0}``. The target bits are the labels of the
+    level nearest to ``tx`` (hard demapping of the transmitted symbol).
     """
     neg_inf = -math.inf
     metric = -(est.unsqueeze(-1) - levels).square() / noise_var.unsqueeze(-1)   # [..., L]
@@ -187,6 +220,7 @@ def _axis_tables(device, dtype):
     level_bits = torch.zeros(len(MODULATIONS), _MAX_AXIS_BITS, _MAX_LEVELS, dtype=torch.bool)
     bit_valid = torch.zeros(len(MODULATIONS), _MAX_AXIS_BITS, dtype=torch.bool)
     for code, mod in enumerate(MODULATIONS):
+        # All 2^k bit labels of one axis (MSB first) -> their Gray PAM levels.
         k = _BITS_PER_AXIS[mod]
         n = 1 << k
         bits = ((torch.arange(n).unsqueeze(1) >> torch.arange(k - 1, -1, -1)) & 1).float()   # [n, k]
@@ -215,7 +249,13 @@ def constellation(modulation: str) -> tuple[torch.Tensor, torch.Tensor]:
 
 
 def _pam(b: torch.Tensor) -> torch.Tensor:
-    """38.211 PAM level from Gray bits [b_0, b_1, ...] (MSB first): b=0 -> positive."""
+    """38.211 PAM level from Gray bits [b_0, b_1, ...] (MSB first): b=0 -> positive.
+
+    With ``s_j = 1 - 2 b_j`` the 38.211 5.1 axis levels are QPSK ``s_0``,
+    16QAM ``s_0 (2 - s_1)``, 64QAM ``s_0 (4 - s_1 (2 - s_2))`` (odd integers,
+    unnormalised); evaluated here by the recursion from the last bit.
+    ``b [n, k]`` float -> ``[n]``.
+    """
     s = 1.0 - 2.0 * b
     level = s[:, -1]
     for j in range(b.shape[1] - 2, -1, -1):

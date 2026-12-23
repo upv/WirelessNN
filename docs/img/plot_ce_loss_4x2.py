@@ -27,6 +27,9 @@ GROUPS = [("CDL-B/C/D", ("cdl-b", "cdl-c", "cdl-d"), "#2a78d6"),
 
 
 def mean_loss(d, est, prefixes):
+    """Mean of WP(est) − WP(perfect) [dB] over the scenarios whose name starts with
+    one of ``prefixes``; d[modulation][estimator][scenario] is the working point at
+    10 % BLER, None (or NaN) when it was not reached."""
     loss = []
     for mod in d.values():
         for scen, p in mod["perfect"].items():

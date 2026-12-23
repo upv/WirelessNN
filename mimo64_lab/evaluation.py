@@ -1,4 +1,17 @@
-"""Decode identical held-out slots with perfect CSI, linear LS and a saved model."""
+"""Decode identical held-out slots with perfect CSI, linear LS and a saved model.
+
+Metrics stage of the MIMO64 laboratory. For every test-split shard the same
+saved y, N0 and reference TBs go through the full Sionna receiver
+(LMMSE LinearDetector, max-log LLRs, layer demapping, LDPC + CRC) with three
+channels: the true effective channel, the Sionna LS + linear interpolation
+estimate, and the trained model. Counts are pooled per
+(channel family, modulation, SNR, estimator, UE):
+
+    BLER = Σ failed TBs / Σ TBs, with a Wilson 95 % interval
+    NMSE = Σ |h_hat - h_true|² / Σ |h_true|²
+
+and written to RUN/evaluation/<id>/{bler,nmse}.{json,csv}, REPORT.md and plots.
+"""
 
 import uuid
 
@@ -21,9 +34,19 @@ def accumulate_shard(net, sample, simulator, record, counts, energies):
 
     No new noise or payload is generated. The input grid, decoder and reference
     bits are shared; model CSI uncertainty remains zero, as in the original lab.
+
+    Args:
+        counts:   {(family, modulation, snr_db, estimator, ue): [errors, blocks]},
+                  updated in place.
+        energies: same keys, [error energy, reference energy], updated in place.
     """
+    # The shard stores y on the used subcarriers only; zero guard bins are put
+    # back because the Sionna receiver expects the full FFT grid.
+    # received_grid: [B, 1, RX, T, Nfft]
     left_guard, right_guard = simulator.cfg.guard_carriers
     received_grid = torch.nn.functional.pad(sample["y"], (left_guard, right_guard))
+    # ls_channel, ls_variance: [B, 1, RX, UE, L, T, F]; the LS error variance
+    # enters the detector covariance, perfect CSI and the model use 0.
     ls_channel, ls_variance = simulator.rx.estimate(
         received_grid,
         sample["noise_var"],
@@ -36,6 +59,8 @@ def accumulate_shard(net, sample, simulator, record, counts, energies):
     )
 
     for name, estimated_channel, csi_variance in estimators:
+        # Sionna LMMSE with S = N0 I + diag(Σ err_var), max-log LLRs, layer
+        # demapping and LDPC decoding: decoded_bits [B, UE, Nb].
         decoded_bits = simulator.rx.decode(
             received_grid,
             estimated_channel,
@@ -44,6 +69,7 @@ def accumulate_shard(net, sample, simulator, record, counts, energies):
             "lmmse",
         )
         # One transport block per UE and slot; any wrong payload bit fails it.
+        # failed_blocks: [B, UE]; error_energy, reference_energy: [UE].
         failed_blocks = (decoded_bits != sample["payload_bits"]).any(dim=-1)
         error_energy, reference_energy = channel_error_energy(
             estimated_channel,
@@ -67,7 +93,12 @@ def accumulate_shard(net, sample, simulator, record, counts, energies):
 
 
 def metric_rows(counts, energies):
-    """Convert totals to existing JSON/CSV rows without changing denominators."""
+    """Convert totals to existing JSON/CSV rows without changing denominators.
+
+    Returns:
+        (bler_rows, nmse_rows); BLER = errors / blocks with its Wilson 95 %
+        interval, NMSE = error energy / reference energy and its dB value.
+    """
     bler_rows = []
     for key, (errors, blocks) in counts.items():
         family, modulation, snr_db, estimator, ue = key
@@ -111,7 +142,13 @@ def metric_rows(counts, energies):
 
 @torch.no_grad()
 def evaluate():
-    """Evaluate the latest best checkpoint and present plots after unlocking."""
+    """Evaluate the latest best checkpoint and present plots after unlocking.
+
+    Uses at most settings.EVAL_MAX_SHARDS test shards (all if None).
+
+    Returns:
+        The new RUN/evaluation/<id> directory.
+    """
     root = initialize()
     with lock(root, recover_dead_local=S.RECOVER_DEAD_LOCAL_LOCK):
         data = manifest(root)

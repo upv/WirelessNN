@@ -1,5 +1,17 @@
 """Run/F5 entry point. Set breakpoints at the numbered stages in run()."""
 
+# The module docstring above is also the argparse --help text; keep it short.
+#
+# One run walks every input slot through the whole uplink chain:
+#   1. synthesize (or load) time-domain IQ          waveform.synthesize / storage
+#   2. CP removal + unitary FFT                     waveform.demodulate
+#   3. DMRS LS -> CE -> equalizer -> LLR -> LDPC    receiver.process
+#   4. figures                                      gallery.render_slot
+# and finally pools counts over slots (aggregate) into metrics.json,
+# REPORT.md, metrics.png and index.html under a new timestamped directory.
+# Settings come from settings.py unless overridden by run() keyword arguments
+# or CLI flags.
+
 from pathlib import Path
 import sys
 
@@ -47,6 +59,12 @@ class DebugRun:
 
 
 def profile(name, estimators, receivers):
+    """Return (SimConfig, SNR list in dB, batch size B) of a debug profile.
+
+    smoke: 4 PRB, 4 RX, 1 UE x 1 layer, one 10 dB slot with B = 1.
+    wider: 16 PRB, 8 RX, 2 UE x 2 layers, slots at 0/10/20 dB with B = 4.
+    Both: Nfft = 256, CDL-C, 100 ns delay spread, static UEs, no interferers.
+    """
     if name not in ("smoke", "wider"):
         raise ValueError("PROFILE must be smoke or wider")
 
@@ -69,6 +87,7 @@ def profile(name, estimators, receivers):
 
 
 def configure(device, seed):
+    """Select the device and seed the Sionna and torch generators with ``seed``."""
     import sionna.phy
 
     if device not in ("cpu", "cuda"):
@@ -86,7 +105,15 @@ def configure(device, seed):
 
 
 def aggregate(rows):
-    """Pool counts and energies; never average per-slot BLER/NMSE ratios."""
+    """Pool counts and energies; never average per-slot BLER/NMSE ratios.
+
+    Per (comparison, SNR):
+        BLER = Σ tb_errors / Σ tb_attempts
+        NMSE = Σ channel_error_energy / Σ channel_energy
+    so every TB and every RE weighs the same whatever slot it came from.
+    Missing references (None) contribute nothing; a metric without any
+    reference stays None.
+    """
     grouped = {}
     for row in rows:
         key = (row["comparison"], row["snr_db"])
@@ -119,6 +146,7 @@ def aggregate(rows):
 
 
 def new_output(parent):
+    """Create parent/<UTC timestamp>_<8 hex>; never reuse an existing directory."""
     name = (
         datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
         + "_"
@@ -215,12 +243,15 @@ def run(
         save_capture(slot_root / "capture", capture, cfg)
 
         # 2. CP removal and actual FFT. Inspect useful_iq, fft_grid here.
-        # useful_iq: [B, RX, T, Nfft]
-        # fft_grid:  [B, 1, RX, T, Nfft]
+        # Y_t[k] = unitary DFT of the last Nfft samples of symbol t, fftshift
+        # order (DC at Nfft//2). The NumPy adapter recomputes it independently.
+        # useful_iq: [B, RX, T, Nfft], fft_grid: [B, 1, RX, T, Nfft]
         useful_iq, fft_grid = demodulate(capture, cfg.fft_size)
         verify_numpy_demodulator(capture, cfg.fft_size, fft_grid)
 
         # 3. DMRS -> LS -> CE -> covariance/weights -> symbols/LLRs -> LDPC/CRC.
+        # Every CE x receiver pair runs on the same fft_grid; one metrics row
+        # (CRC, TB errors, channel energies) per pair and slot.
         trace = process(tx, cfg, capture, useful_iq, fft_grid)
         save_trace(slot_root, trace)
         for name, result in trace.comparisons.items():

@@ -40,7 +40,12 @@ FC = 3.5e9
 
 def random_channel(rng, n_prb, n_sym=14, tau_ns=100.0, speed_kmh=30.0, n_taps=16):
     """One (rx antenna, layer) channel H[n_sym, 12*n_prb]: exponential power-delay profile with
-    rms delay tau_ns, Rayleigh taps, each tap with its own Doppler (Jakes angles). Mean power 1."""
+    rms delay tau_ns, Rayleigh taps, each tap with its own Doppler (Jakes angles). Mean power 1.
+
+    H[t, k] = Σ_i g_i · e^{j2π f_i t T_sym} · e^{-j2π k Δf τ_i}: n_taps delays drawn from an
+    exponential law and shifted so the first path is at 0, power e^{-τ/τ_rms},
+    f_i = v/c · fc · cos(angle_i) the Doppler of tap i.
+    """
     n_sc = 12 * n_prb
     tau = np.sort(rng.exponential(tau_ns * 1e-9, n_taps))
     tau -= tau[0]
@@ -56,7 +61,12 @@ def random_channel(rng, n_prb, n_sym=14, tau_ns=100.0, speed_kmh=30.0, n_taps=16
 
 def ls_blocks(rng, h, dmrs, snr_db):
     """Despread DMRS LS, one value per 4-subcarrier block (the model's input format), plus noise.
-    A block value is the channel averaged over its 4 subcarriers; despreading 2 pilots halves the noise."""
+    A block value is the channel averaged over its 4 subcarriers; despreading 2 pilots halves the noise.
+
+    Returns [D, M] complex. Noise variance per block N0/2 with N0 = 10^(-SNR/10); the
+    simulator's boosted type-1 DMRS (pilot amplitude √2) gives N0/4, so this template
+    is 3 dB more pessimistic than nr_ul_sim at the same nominal SNR.
+    """
     hb = h[list(dmrs)].reshape(len(dmrs), -1, BLOCK_SC).mean(-1)    # [Nd, M]
     var = 10 ** (-snr_db / 10) / 2
     n = (rng.standard_normal(hb.shape) + 1j * rng.standard_normal(hb.shape)) * np.sqrt(var / 2)
@@ -68,6 +78,8 @@ def nmse_db(est, ref):
 
 
 def make_batch(rng, n, args, dmrs):
+    """n synthetic slices at uniform SNR in [-10, 30] dB: x [n, 2, D, M] and the
+    target [n, 2, 14, F] normalised like the input (as ``train.make_batch``)."""
     hs = [random_channel(rng, args.prb, 14, args.tau_ns, args.speed) for _ in range(n)]
     blk = np.stack([ls_blocks(rng, h, dmrs, rng.uniform(-10, 30)) for h in hs])
     x, scale = to_input(torch.as_tensor(blk, dtype=torch.complex64))
@@ -76,6 +88,7 @@ def make_batch(rng, n, args, dmrs):
 
 
 def quick_train(args, dmrs):
+    """Throw-away training on synthetic slots (Huber loss, AdamW) when no checkpoint exists."""
     net = build(args.model, dmrs=dmrs)
     if sum(p.numel() for p in net.parameters()) == 0:
         print(f"{args.model} has no weights: nothing to train")
@@ -134,7 +147,8 @@ def main():
     blk = torch.as_tensor(ls_blocks(rng, h.numpy(), dmrs, args.snr), dtype=torch.complex64)[None]
     x, scale = to_input(blk)                                         # [1, 2, Nd, M], RMS scale
 
-    # ---- record every layer
+    # ---- record every layer: forward hooks keep each submodule's output (to --depth,
+    # plus every Conv1d inside SwiftChannel's SPABs, needed for the gate statistics)
     t = {"x": x}
     hooks = []
     def keep(m, i, o, n):
@@ -157,6 +171,8 @@ def main():
         print(f"{name:16s} {str(tuple(v.shape)):18s} {v.mean():9.4f} {v.std():9.4f} {v.abs().max():9.4f}")
     n_spab = len(net.blocks) if type(net).__name__ == "SwiftChannel" else 0
     if n_spab:
+        # SPAB output (o + x)·(σ(o) - 1/2): |gate| near 1/2 lets the feature through,
+        # near 0 suppresses it.
         print("\nSPAB gates sigma(o) - 1/2  (|gate| > 0.4 = open, < 0.1 = shut):")
     for i in range(n_spab):
         g = torch.sigmoid(t[f"blocks.{i}.c3"]) - 0.5

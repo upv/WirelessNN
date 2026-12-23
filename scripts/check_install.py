@@ -4,6 +4,11 @@
 Prints the library versions, the device the simulator will use, whether the trained
 channel-estimator models are present, and runs a three-point simulation. Exits with
 a non-zero status if anything required is missing or the simulation fails.
+
+The smoke simulation runs the full uplink chain (TX -> CDL-C channel -> noise ->
+LS-linear CE -> MR / L-MMSE / IRC detection -> demapping -> LDPC -> BER) at 8 PRB and
+SNR -10 / 0 / 10 dB without interference. The only physical check is that the
+coded BER at -10 dB is higher than at 10 dB for every receiver.
 """
 
 from __future__ import annotations
@@ -27,6 +32,7 @@ MODEL_FILES = ("data_cov.pt", "denoise_nn.pt", "a_mmse.pt")
 
 
 def main() -> int:
+    """Print the environment report; return 0 if everything required works, 1 otherwise."""
     ok = True
     print(f"python      {sys.version.split()[0]}  ({sys.executable})")
     for name in REQUIRED:
@@ -75,6 +81,7 @@ def main() -> int:
     sim = NRUplinkSimulator(cfg)
     campaign = sim.run(verbose=False)
     print(f"device      {sim.device}   ({time.time() - t0:.1f} s)")
+    # campaign["iot"]["0.0"][receiver]["ber"]: coded BER per SNR point, low SNR first.
     for name, curve in campaign["iot"]["0.0"].items():
         print(f"  {name:6s} BER " + "  ".join(f"{b:.2e}" for b in curve["ber"]))
         if not curve["ber"][0] > curve["ber"][-1]:

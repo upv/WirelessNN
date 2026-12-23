@@ -1,4 +1,10 @@
-"""Read one existing shard and expose named, graph-connected debug intermediates."""
+"""Read one existing shard and expose named, graph-connected debug intermediates.
+
+Backs run_debug.py: one ``receiver.inspect_forward`` pass (RMS-normalised LS
+slices -> model -> h_hat -> LMMSE -> loss) on a saved shard, an optional
+backward with retained gradients of h_hat, x̂ and σ², and per-parameter
+gradient norms. Nothing is written to disk and no optimizer step is taken.
+"""
 
 from dataclasses import dataclass
 from pathlib import Path
@@ -39,6 +45,19 @@ def debug_sample(
 
     Checkpoint loading uses weights_only=True and checks the saved dataset spec
     and DMRS geometry. It never silently falls back to random weights.
+
+    Args:
+        sample_index: index into manifest["records"] (any split).
+        checkpoint_path: None (seeded fresh model), "latest", or a path
+            (relative paths resolve against settings.RUN).
+        backward: run loss.backward() and keep intermediate gradients.
+        model_training: model.train(True/False); autograd stays enabled.
+        checkpoint_activations: use activation checkpointing in training mode.
+
+    Returns:
+        DebugResult; forward.estimate.pilots.normalized is the [N, 2, D, M]
+        network input and forward.estimate.channel the [B, 1, RX, UE, L, T, F]
+        estimate.
     """
     configure(S.DEVICE)
     root = Path(S.RUN)
@@ -84,6 +103,8 @@ def debug_sample(
     )
 
     # 4. Retain intermediate gradients only in this opt-in debug path.
+    # After backward, e.g. forward.estimate.channel.grad is dLoss/dh_hat
+    # [B, 1, RX, UE, L, T, F]; symbols/variance are None for LOSS = "nmse".
     if backward:
         for value in (
             forward.estimate.normalized_channel,

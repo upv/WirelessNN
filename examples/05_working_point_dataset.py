@@ -8,6 +8,25 @@ meta.jsonl / dataset.csv, channels/<id>/{H,H_int,R_iot}.npy and the packed datas
 The knobs below are a small demo (4 scenarios, 8 PRB, about three minutes on a CPU). The
 values of a full 100-scenario run are given in the comments marked "full:".
 The same builder from the command line: python -m nr_ul_sim.dataset --help
+
+What one record is. A scenario draws a channel family, UE count, rank, speed, delay
+spread, IoT and interferer count from the ranges below, then generates one channel
+realisation and keeps it fixed (CHANNEL_MODE = "frozen"), so the label belongs to
+exactly the stored tensor. For each modulation the working-point search runs the
+full chain (transmit, channel, noise, estimation, IRC, LDPC decode) at SNRs on a
+COARSE_STEP grid inside SNR_RANGE until the coded BER brackets TARGET_BER, then
+bisects the bracket down to REFINE_DB and interpolates log10(BER) inside it. The
+label wp_<estimator> is that SNR in dB; it is NaN with status "not_reached" when
+the BER stays above the target up to SNR_RANGE[1] ("below_range" when the BER is
+already below it at SNR_RANGE[0]).
+
+Stored alongside each label: H, the serving channel without guard bands as
+[RX, UE·A, symbols, subcarriers], subsampled at NUM_SYMBOL_BINS evenly spaced
+OFDM symbols and NUM_FREQ_BINS evenly spaced subcarriers; H_int and R_iot of the
+interferers; the scenario knobs and scalar channel summaries (gain, condition
+number, rank, delay spread, ...) used by scripts/training/train_wp_models.py.
+All modulation records of one scenario share its scenario_id; regressors must
+split train / test by scenario_id so the same channel is never on both sides.
 """
 
 import sys
@@ -93,6 +112,9 @@ for key, value in dcfg.summary().items():
     print(f"  {key}: {value}")
 print()
 
+# generate_dataset() writes every scenario as it finishes (so an interrupted run can
+# be resumed) and packs them into dataset.npz; load_dataset() returns a dict of
+# arrays with one row per (scenario, modulation) record.
 npz_path = generate_dataset(dcfg)
 data = load_dataset(npz_path)
 

@@ -3,6 +3,35 @@
 The educational estimator uses independent raw LS pilot samples (no CDM
 despreading, valid for the lab's single port). Frequency and time weights are
 explicit matrices. The ordinary simulator and its estimators are unchanged.
+
+Scope: one UE, one layer, one UE antenna, DMRS type 1 (TS 38.211 6.4.1.1),
+no interference. The lab sweeps DMRS layouts (mapping type, single/double
+symbol, additional positions), UE speed and RMS delay spread through the full
+chain TX -> CDL channel -> noise -> pilot LS + interpolation -> LMMSE ->
+demapping -> LDPC and reports per method and SNR:
+
+* BER and BLER, with a 95 % Wilson interval on the BLER (:func:`wilson_interval`);
+* channel NMSE on the data REs, split into the region between the first and
+  last DMRS symbol and the time edges outside it (:func:`region_masks`);
+* useful (goodput) bits per slot, TB_bits · (1 − BLER), and Mbit/s.
+
+Entry points: :func:`main` (CLI: one case per (additional position, speed,
+delay spread), see :func:`build_parser`), :func:`run_case` (SNR sweep of one
+case), :class:`PilotEstimator` (LS + separable interpolation in torch) and
+:func:`interpolation_weights` (the weight matrices, also used by
+:mod:`nr_ul_sim.dmrs_capture`). Output directory: ``results.json`` (manifest),
+``metrics.csv``, one ``<case>_snr<i>.npz`` snapshot per point and the HTML
+report of :mod:`nr_ul_sim.dmrs_lab_report`.
+
+Estimator (per RX antenna; t = OFDM symbol, f = used subcarrier, d/k = DMRS
+symbol/pilot subcarrier):
+
+    ls[d, k]   = y[d, k] / p[d, k]
+    h_hat[t, f] = Σ_d Σ_k Wt[t, d] · ls[d, k] · Wf[f, k]
+    var[t, f]   = Σ_d Σ_k Wt[t, d]² · (N0 / |p[d, k]|²) · Wf[f, k]²
+
+The variance assumes independent noise on every LS sample and ignores
+interpolation bias; it is what the LMMSE detector receives as error variance.
 """
 from __future__ import annotations
 
@@ -24,6 +53,14 @@ from .simulator import NRUplinkSimulator
 
 METHODS = ("nearest", "linear_hold", "linear_extrapolate", "average")
 
+# CLI description, kept verbatim so that --help does not depend on the module docstring.
+_DESCRIPTION = """Inspectable, single-layer PUSCH DMRS experiments: python -m nr_ul_sim.dmrs_lab.
+
+The educational estimator uses independent raw LS pilot samples (no CDM
+despreading, valid for the lab's single port). Frequency and time weights are
+explicit matrices. The ordinary simulator and its estimators are unchanged.
+"""
+
 
 def interpolation_weights(positions, size: int, method: str) -> np.ndarray:
     """Return [output coordinate, pilot coordinate] weights, including edges.
@@ -31,6 +68,27 @@ def interpolation_weights(positions, size: int, method: str) -> np.ndarray:
     linear_hold clamps at both edges; linear_extrapolate extends the first/last
     secant. A single pilot is held everywhere for every method. All methods
     are offline: estimates may use future pilots within the slot.
+
+    The same function serves both axes: positions are DMRS symbol indices
+    (time, size T) or pilot subcarrier indices (frequency, size F). With pilots
+    at p_0 < ... < p_{n-1}, the estimate at x is Σ_j w[x, j] · ls[p_j]:
+
+    * nearest: w[x, j] = 1 for the closest pilot (ties go to the lower one);
+    * linear_hold: q = clip(x, p_0, p_{n-1}), then two-point linear
+      interpolation between the pilots bracketing q, a = (q − p_lo)/(p_lo+1 − p_lo);
+    * linear_extrapolate: same with q = x, so outside [p_0, p_{n-1}] the first
+      or last secant is extended (a < 0 or a > 1);
+    * average: w[x, j] = 1/n, the mean of all pilots.
+
+    Every row sums to 1, so a constant channel is reproduced exactly.
+
+    Args:
+        positions: increasing pilot coordinates, [n].
+        size: output length (T or F).
+        method: one of ``METHODS``.
+
+    Returns:
+        float64 [size, n].
     """
     p = np.asarray(positions, dtype=float)
     if (p.ndim != 1 or len(p) == 0 or not np.isfinite(p).all()
@@ -60,6 +118,10 @@ class PilotEstimator:
 
     Returned variance propagates independent thermal noise with squared weights.
     It does not include channel interpolation bias or Doppler modelling error.
+
+    Called like the simulator's estimators: ``estimator(y, no)`` with
+    ``y [B, 1, RX, T, Nfft]`` returns ``(h_hat [B, 1, RX, 1, 1, T, F],
+    var [1, 1, 1, 1, 1, T, F])``, ready for ``sim.rx.decode``.
     """
 
     def __init__(self, sim, frequency: str, time: str):
@@ -67,6 +129,10 @@ class PilotEstimator:
         if cfg.num_ue != 1 or cfg.num_layers != 1 or cfg.resolved_ue_ant != 1:
             raise ValueError("DMRS lab estimator supports exactly one UE, layer and TX antenna")
         self.guards = cfg.guard_carriers
+        # Reference DMRS of UE 0 / stream 0 on the used subcarriers, zero on
+        # data and on REs of the other CDM group; grid: [T, F] complex.
+        # symbols: [D] DMRS symbol indices, carriers: [P] comb subcarriers
+        # (type 1: every second subcarrier), pilots: [D, P].
         grid = sim.rx.pilot_grid[0, 0].to(sim.device)
         active = grid.abs() > 0
         self.symbols = torch.where(active.any(dim=-1))[0]
@@ -74,15 +140,23 @@ class PilotEstimator:
         if not torch.all(active[self.symbols] == active[self.symbols[0]]):
             raise ValueError("lab requires the same pilot comb at each DMRS symbol")
         self.pilots = grid[self.symbols][:, self.carriers]
+        # Separable interpolation matrices, wf: [F, P] and wt: [T, D], real.
         self.wf = torch.as_tensor(interpolation_weights(
             self.carriers.cpu(), grid.shape[1], frequency), device=sim.device, dtype=grid.real.dtype)
         self.wt = torch.as_tensor(interpolation_weights(
             self.symbols.cpu(), grid.shape[0], time), device=sim.device, dtype=grid.real.dtype)
 
     def __call__(self, y, no):
+        # Raw LS on every pilot RE, one sample per RE (no OCC/CDM despreading):
+        # ls[d, k] = y[d, k] / p[d, k]; ls: [B, 1, RX, D, P].
         y = strip_guard_subcarriers(y, self.guards)
         ls = y[..., self.symbols, :][..., self.carriers] / self.pilots
+        # Separable interpolation, frequency then time in one contraction:
+        # h[t, f] = Σ_d Σ_k wt[t, d] · ls[d, k] · wf[f, k]; h: [B, 1, RX, T, F].
         h = torch.einsum("td,...dk,fk->...tf", self.wt.to(ls.dtype), ls, self.wf.to(ls.dtype))
+        # Noise propagation: Var(ls[d, k]) = N0 / |p[d, k]|², independent over
+        # REs, so var[t, f] = Σ_d Σ_k wt[t, d]² · Var(ls[d, k]) · wf[f, k]².
+        # variance: [T, F] real, identical for every slot and antenna.
         v = torch.as_tensor(no, dtype=y.real.dtype, device=y.device) / self.pilots.abs().square()
         variance = torch.einsum("td,dk,fk->tf", self.wt.square(), v, self.wf.square())
         # [B, receiver, antenna, UE, layer, symbol, effective carrier]
@@ -90,7 +164,17 @@ class PilotEstimator:
 
 
 def wilson_interval(errors: int, total: int) -> tuple[float, float]:
-    """95% binomial Wilson interval (one transport block per independent slot)."""
+    """95% binomial Wilson interval (one transport block per independent slot).
+
+    With p = errors/n and z = Φ⁻¹(0.975) ≈ 1.96 (Wilson 1927):
+
+        centre = (p + z²/(2n)) / (1 + z²/n)
+        radius = z · √(p(1−p)/n + z²/(4n²)) / (1 + z²/n)
+
+    returned as [centre − radius, centre + radius] clipped to [0, 1]. Unlike the
+    normal (Wald) interval it stays informative at 0 errors, where the upper
+    bound is z²/(n + z²).
+    """
     if total < 1 or not 0 <= errors <= total:
         raise ValueError("invalid binomial counts")
     z = 1.959963984540054
@@ -101,7 +185,15 @@ def wilson_interval(errors: int, total: int) -> tuple[float, float]:
 
 
 def region_masks(sim):
-    """Data RE only; distinguish time edges from the pilot-bracketed region."""
+    """Data RE only; distinguish time edges from the pilot-bracketed region.
+
+    Returns boolean [T, F] masks: ``data`` (every RE not reserved by the pilot
+    pattern; reserved REs are the DMRS and the empty REs of the other CDM
+    group without data), ``interior``
+    (data REs with first DMRS symbol <= t <= last DMRS symbol, where time
+    interpolation is possible) and ``edges`` (data REs before the first or
+    after the last DMRS symbol, where an estimator holds or extrapolates).
+    """
     reserved = sim.transmitter.pilot_pattern.mask[0, 0].cpu().numpy().astype(bool)
     data = ~reserved
     t = np.arange(data.shape[0])[:, None]
@@ -115,6 +207,11 @@ def to_numpy(tensor):
 
 
 def make_config(args, position, speed, delay):
+    """SimConfig of one lab case: 1 UE, 1 layer, no interference, perfect-CSI baseline.
+
+    The FFT size is the smallest power of two that holds the 12 · num_prb used
+    subcarriers; the rest are guard bins.
+    """
     return SimConfig(
         num_ue=1, num_layers=1, num_ue_ant=1, num_rx_ant=args.rx_ant,
         num_prb=args.prb, fft_size=2 ** int(np.ceil(np.log2(args.prb * 12))),
@@ -128,14 +225,27 @@ def make_config(args, position, speed, delay):
 
 
 def run_case(sim, args, case_id, outdir):
+    """SNR sweep of one DMRS layout / speed / delay-spread case.
+
+    Every estimator ("frequency/time" method pair, plus ``perfect`` = true
+    channel) decodes the same slots, so differences between methods are paired
+    within a case. Writes one NPZ snapshot per SNR point to ``outdir``.
+
+    Returns:
+        ``(meta, rows, views)``: case metadata for ``results.json``, one metrics
+        row per (SNR, method) for ``metrics.csv``, one browser view per SNR.
+    """
     cfg = sim.cfg
     estimators = {f"{f}/{t}": PilotEstimator(sim, f, t)
                   for f, t in itertools.product(args.frequency, args.time)}
     names = [*estimators, "perfect"]
     masks = region_masks(sim)
+    # grid_type [T, F]: 2 = nonzero DMRS, 1 = reserved without pilot (other
+    # CDM group), 0 = data; used by the report's resource-grid map.
     pilot = to_numpy(sim.rx.pilot_grid[0, 0])
     reserved = to_numpy(sim.transmitter.pilot_pattern.mask[0, 0]).astype(bool)
     grid_type = np.where(abs(pilot) > 0, 2, np.where(reserved, 1, 0))
+    # Slot duration includes the CPs (Sionna's OFDM symbol duration does).
     meta = {
         "case": case_id, "config": asdict(cfg), "device": str(sim.device),
         "dmrs_symbols": sim.rx.dmrs_syms, "pilot_re": int((abs(pilot) > 0).sum()),
@@ -153,18 +263,24 @@ def run_case(sim, args, case_id, outdir):
         sionna.phy.config.seed = point_seed
         torch.manual_seed(point_seed)
         np.random.seed(point_seed)
+        # sums[name][region] = [Σ|h_hat − h|², Σ|h|²] accumulated in float64 over
+        # all slots and RX antennas; NMSE = ratio of the two totals (not a mean
+        # of per-slot ratios).
         stats = {name: ErrorStats() for name in names}
         sums = {name: {region: [0., 0.] for region in masks} for name in names}
         snapshot = None
         for offset in range(0, args.slots, args.batch_size):
             count = min(args.batch_size, args.slots - offset)
             with torch.no_grad():
+                # One batch through TX, CDL channel and AWGN at IoT 0.
+                # y: [B, 1, RX, T, Nfft]; truth: [B, 1, RX, 1, 1, T, F]
                 slot = sim.generate_slot(count, snr, 0.)
                 truth = sim.true_channel(slot["h"])
                 bits = to_numpy(slot["b"])
                 estimates = {name: estimator(slot["y"], slot["no"])
                              for name, estimator in estimators.items()}
                 estimates["perfect"] = (truth, torch.zeros((), device=sim.device))
+                # Same LMMSE detector and LDPC decoder for every estimate.
                 for name, (h, variance) in estimates.items():
                     decoded = sim.rx.decode(slot["y"], h, variance, slot["no"], "lmmse")
                     stats[name].update(bits, to_numpy(decoded))
@@ -173,6 +289,10 @@ def run_case(sim, args, case_id, outdir):
                     for region, mask in masks.items():
                         sums[name][region][0] += float(error[..., mask].sum(dtype=np.float64))
                         sums[name][region][1] += float(power[..., mask].sum(dtype=np.float64))
+                # Snapshot of the first slot of the point, every RX antenna:
+                # truth / received / estimate_<i>: [RX, T, F], pilots and
+                # grid_type: [T, F], frequency_weights_<i>: [F, P],
+                # time_weights_<i>: [T, D]; <i> indexes ``names``.
                 if snapshot is None:
                     snapshot = {"truth": to_numpy(truth[0, 0, :, 0, 0]),
                                 "received": to_numpy(strip_guard_subcarriers(slot["y"], cfg.guard_carriers)[0, 0]),
@@ -192,6 +312,8 @@ def run_case(sim, args, case_id, outdir):
                       "truth": pack(snapshot["truth"][0]),
                       "estimates": {name: pack(snapshot[f"estimate_{i}"][0])
                                     for i, name in enumerate(names)}})
+        # Metrics row per method. Goodput = TB_bits · (1 − BLER) per slot and
+        # divided by the slot duration for Mbit/s (no HARQ, single attempt).
         for name in names:
             st = stats[name]
             lo, hi = wilson_interval(st.block_errors, st.num_blocks)
@@ -212,7 +334,7 @@ def run_case(sim, args, case_id, outdir):
 
 
 def build_parser():
-    p = argparse.ArgumentParser(description=__doc__)
+    p = argparse.ArgumentParser(description=_DESCRIPTION)
     p.add_argument("--out", type=Path, default=Path("results/dmrs_lab"))
     p.add_argument("--quick", action="store_true", help="small smoke experiment (not a reliable BLER estimate)")
     p.add_argument("--positions", nargs="+", type=int, choices=range(4), default=None)
@@ -236,6 +358,7 @@ def build_parser():
 
 
 def validate_args(args):
+    """Fill the quick/full defaults and reject invalid or duplicate sweep values."""
     args.positions = args.positions if args.positions is not None else ([0, 1] if args.length == 2 else [0, 3])
     args.speeds = args.speeds if args.speeds is not None else ([120.] if args.quick else [3., 120.])
     args.snr = args.snr if args.snr is not None else ([0., 15.] if args.quick else [0., 10., 20.])
@@ -274,6 +397,8 @@ def main(argv=None):
         p.error(str(exc))
     torch.set_num_threads(args.threads)
     args.out.mkdir(parents=True)
+    # results.json is rewritten after every case with status "running", so an
+    # interrupted campaign leaves a valid partial manifest.
     manifest = {"schema_version": 1, "status": "running",
                 "versions": {name: version(name) for name in ("sionna", "torch", "numpy")},
                 "arguments": {k: v for k, v in vars(args).items() if k != "out"},

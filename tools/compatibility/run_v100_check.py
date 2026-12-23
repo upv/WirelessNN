@@ -1,4 +1,18 @@
-"""IDE entry point: bounded V100 diagnostics with a portable JSON result."""
+"""IDE entry point: bounded V100 diagnostics with a portable JSON result.
+
+Without arguments it runs, each as a subprocess with TIMEOUT_SECONDS and a log in
+runs/compatibility/results/<UTC time>/, stopping at the first failure:
+
+    fixture     compat_probe.py make on the CPU (only if the fixture is missing)
+    reference   compat_probe.py run on the CPU -> reference.json (idem)
+    gpu_probe   this file with --probe: the same run on CUDA, then compare()
+    regression  a subset of the test suite on this host
+
+The GPU result is "passed" when every bit / block error counter equals the CPU
+reference and the NMSE differs by at most 1e-4 dB; otherwise "review_required"
+(floating-point differences can legitimately flip a few decoded bits), or "failed"
+on an exception.
+"""
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -17,6 +31,13 @@ DATA = PAYLOAD / 'runs' / 'compatibility'
 
 
 def compare(reference, actual):
+    """Compare two compat_probe "run" results case by case.
+
+    Raises ValueError when the comparison itself is invalid: different fixture,
+    missing / duplicate / extra (case, estimator) rows, NMSE defined on one side
+    only, or a non-finite NMSE difference. Returns the rows whose error counters
+    differ, the largest |ΔNMSE| [dB] and ``review_required``.
+    """
     if reference['fixture_sha256'] != actual['fixture_sha256']:
         raise ValueError('Fixture hash mismatch')
     expected = {(r['case'], r['estimator']): r for r in reference['metrics']}
@@ -45,8 +66,12 @@ def compare(reference, actual):
 
 
 def probe(output):
+    """GPU side: check the device is a V100 (sm_70) when REQUIRE_V100, run the
+    compat_probe metrics and precision checks on CUDA, compare with reference.json
+    and write the report to ``output``. Returns 0 only when the status is "passed"."""
     import torch
     sys.path.insert(0, str(PAYLOAD))
+    # compat_probe is found in this file's own directory (sys.path[0] of the script).
     import compat_probe as cp
     report = {'environment': cp.identity(), 'checks': {}}
     try:
@@ -105,6 +130,7 @@ def main():
         with (out/(name+'.log')).open('w') as log:
             try:
                 job_env = dict(env)
+                # The fixture and the reference must come from the CPU.
                 if name in ('fixture', 'reference'):
                     job_env['CUDA_VISIBLE_DEVICES'] = ''
                 code = subprocess.run(command, cwd=PAYLOAD, env=job_env, stdout=log,

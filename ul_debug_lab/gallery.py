@@ -1,4 +1,19 @@
-"""Save all figures before optional display; consistent channel scales per slot."""
+"""Save all figures before optional display; consistent channel scales per slot.
+
+Plotting end of the IQ debugger. ``render_slot`` draws one slot's trace, one
+PNG per stage of the uplink chain:
+
+    channels.png    true H, despread LS at DMRS, LS interpolation, every CE
+    iq_fft.png      raw IQ, one symbol after CP removal, |Y| per FFT bin
+    grant.png       guard / data / reserved / DMRS map of every UE and layer
+    detection.png   equalized constellation, TB LLRs, decoded vs reference bits
+    weights.png     |W| and angle W of one equalizer coefficient over T x F
+    matrices.png    |H| and |S| at one RE
+
+``render_metrics`` plots pooled BLER/NMSE versus SNR and ``index`` writes the
+HTML gallery. All channel images are [T, F] (OFDM symbol x used subcarrier).
+The stream axis of detector tensors is UE·L, labelled K in the plots.
+"""
 
 import html
 import json
@@ -13,6 +28,7 @@ def array(value):
 
 
 def save_figure(fig, root, name, show=False):
+    """Save ``fig`` as root/name at 120 dpi, then show it non-blocking or close it."""
     import matplotlib.pyplot as plt
 
     fig.tight_layout()
@@ -24,7 +40,12 @@ def save_figure(fig, root, name, show=False):
 
 
 def channel_panels(root, channels, title, filename="channels.png", show=False):
-    """All magnitudes share [0,max]; phases share [-pi,pi], missing LS are NaN."""
+    """All magnitudes share [0,max]; phases share [-pi,pi], missing LS are NaN.
+
+    Args:
+        channels: {panel title: complex [T, F] array}; one column per entry,
+            magnitude on the top row and phase on the bottom row.
+    """
     import matplotlib.pyplot as plt
 
     vmax = max(float(np.nanmax(np.abs(value))) for value in channels.values())
@@ -55,6 +76,18 @@ def channel_panels(root, channels, title, filename="channels.png", show=False):
 def render_slot(
     root, cfg, capture, trace, *, ue=0, layer=0, rx=0, symbol=7, show=False
 ):
+    """Write every per-slot figure for batch 0 and the selected UE/layer/RX/symbol.
+
+    Args:
+        cfg: ``SimConfig`` of the slot.
+        capture: ``waveform.Capture`` (IQ, optional truth and payload).
+        trace: ``receiver.SlotTrace`` of the same slot.
+        ue, layer, rx, symbol: plotted indices.
+        show: also open non-blocking matplotlib windows.
+
+    Returns:
+        The common figure title.
+    """
     import matplotlib.pyplot as plt
     from nr_ul_sim.pusch import build_pusch_configs
 
@@ -72,6 +105,9 @@ def render_slot(
         f"MCS={cfg.resolved_mcs}, Qm={int(pc.tb.num_bits_per_symbol)}; "
         f"batch=0, UE={ue}, layer={layer}, RX={rx}"
     )
+    # Channel panels, all [T, F] at batch 0. The despread LS exists only at the
+    # nonzero DMRS REs of this port; every other RE is NaN (blank), so only
+    # the active comb is drawn and the other CDM group's zeros are not.
     select = (0, 0, rx, ue, layer)
     channels = {}
     if capture.truth is not None:
@@ -88,6 +124,8 @@ def render_slot(
             channels[name] = array(result.channel[select])
     channel_panels(root, channels, title, show=show)
 
+    # Front end: raw IQ with CPs, one CP-free symbol, |Y| of that symbol per
+    # shifted FFT bin (guards visible at both edges) and |Y| over the slot.
     fig, axes = plt.subplots(2, 2, figsize=(13, 7))
     iq = array(capture.iq[0, rx])
     axes[0, 0].plot(iq.real, label="I", lw=0.6)
@@ -155,6 +193,9 @@ def render_slot(
     fig.savefig(root / "grant.png", dpi=120)
     plt.close(fig)
 
+    # Detection, one column per CE/RX pair: equalized data symbols of the
+    # selected stream (UE-major stream index), TB LLRs after layer demapping,
+    # and the first decoded bits against the reference TB.
     comparisons = list(trace.comparisons.items())
     fig, axes = plt.subplots(
         3, len(comparisons), figsize=(4 * len(comparisons), 9), squeeze=False
@@ -186,6 +227,7 @@ def render_slot(
     fig.suptitle(title)
     save_figure(fig, root, "detection.png", show)
 
+    # Coefficient W[stream, rx] over [T, F]; all columns share one |W| scale.
     fig, axes = plt.subplots(
         2, len(comparisons), figsize=(4 * len(comparisons), 6), squeeze=False
     )
@@ -233,6 +275,7 @@ def render_slot(
 
 
 def render_metrics(root, rows):
+    """Plot pooled BLER and NMSE (dB) versus SNR, one curve per CE/RX pair."""
     import matplotlib.pyplot as plt
 
     fig, axes = plt.subplots(1, 2, figsize=(11, 4))
@@ -271,6 +314,7 @@ def render_metrics(root, rows):
 
 
 def index(root, title, rows, open_browser=False):
+    """Write root/index.html with every PNG below root and the metric rows."""
     root = Path(root)
     items = []
     for image in sorted(root.rglob("*.png")):

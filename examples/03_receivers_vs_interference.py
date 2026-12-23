@@ -11,6 +11,16 @@ the same slots, without interference (IoT 0) and with 10 dB of it. Expect:
 
 A minute or two on a CPU (8 PRB). IOT_COV chooses how IRC learns the interference
 covariance: "perfect" (genie) or "residual" (measured on the DMRS, realistic).
+
+Why IRC helps: every receiver here is a linear equaliser x̂ = G y per resource element.
+L-MMSE uses G = Hᴴ (HHᴴ + N0 I)⁻¹ and so treats the interference as white noise.
+IRC uses G = Hᴴ (HHᴴ + N0 I + R_iot)⁻¹, where R_iot [RX, RX] is the interference
+covariance; with RX = 4 antennas, 2 serving streams and 1 interferer stream there is
+still a spatial dimension left to place a null on the interferer. "ideal_mmse" is
+L-MMSE with the true channel, the bound for the estimated-CSI receivers.
+
+The IoT here is the total interference power per antenna relative to N0, so at
+IoT 10 dB the interference is 10 times the thermal noise at the same SNR.
 """
 
 import sys
@@ -42,8 +52,12 @@ cfg = SimConfig(
     seed=3,
 )
 
+# One SNR sweep per IoT value. Inside each Monte-Carlo iteration all receivers
+# decode the same slots with the same ls_lin estimate, so the differences between
+# rows are the receivers' and not the channel draws'.
 campaign = NRUplinkSimulator(cfg).run()
 
+# loss = working point at the largest IoT − working point without interference [dB]
 iots = list(campaign["iot"])
 print(f"\nWorking point [dB] at BER = {cfg.target_ber:g}  (IRC covariance: {IOT_COV})")
 print(f"  {'receiver':12s}" + "".join(f"{'IoT ' + i + ' dB':>14s}" for i in iots) + f"{'loss':>10s}")
