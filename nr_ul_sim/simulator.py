@@ -9,6 +9,8 @@ Per Monte-Carlo iteration (:meth:`NRUplinkSimulator.measure_point`)::
 
 :meth:`NRUplinkSimulator.run` repeats this over the SNR and IoT lists of the
 :class:`~nr_ul_sim.parameters.SimConfig` and interpolates the working points.
+All receivers and estimators see the same slots, so their curves differ only
+by the receiver, not by the random realisation.
 
 Tensor layouts (Sionna conventions; ``B`` = batch of slots):
 
@@ -17,6 +19,34 @@ Tensor layouts (Sionna conventions; ``B`` = batch of slots):
     y      [B, 1, RX ant, symbol, FFT bin]              received grid
     h_hat  [B, 1, RX ant, UE, stream, symbol, used subcarrier]
     b      [B, UE, transport-block bits]
+
+i.e. ``x [B, UE, A, T, Nfft]``, ``h [B, 1, RX, UE, A, T, Nfft]``,
+``y [B, 1, RX, T, Nfft]``, ``h_hat [B, 1, RX, UE, L, T, F]``, ``b [B, UE, Nb]``.
+
+Slot dict (:meth:`NRUplinkSimulator.generate_slot`, extended by
+:meth:`~NRUplinkSimulator.estimate_csi` and :meth:`~NRUplinkSimulator.detect`):
+
+    b, y, h, h_int, no, iot_db     transmitted bits, received grid, true serving /
+                                   interferer channels, N0, IoT [dB]
+    csi                            {estimator: (h_hat, err_var)}
+    h_hat, err_var                 CSI of the first non-perfect estimator
+    h_perf                         true effective channel [B, 1, RX, UE, L, T, F]
+    real_cov_csi, real_covariance  irc_real's own CSI and R_iot (cached per slot)
+
+Result of :meth:`NRUplinkSimulator.run`::
+
+    {"config": SimConfig.summary(), "device": "cpu" | "cuda...",
+     "duration_s": float,
+     "iot": {str(iot_db): {curve key: {"snr_db", "ber", "bler", "stats",
+                                       "working_point_db", "working_point_bler_db"}}}}
+
+Curve keys come from :func:`~nr_ul_sim.parameters.detection_keys`; ``stats``
+holds :meth:`~nr_ul_sim.metrics.ErrorStats.as_dict` per SNR point.
+
+RNG: Sionna, torch and numpy are seeded once in the constructor; afterwards
+the draws follow the call order of :meth:`~NRUplinkSimulator.generate_slot`
+(topology, bits, serving channel, interferer channel and symbols, noise), so a
+run is reproducible for a given configuration and device.
 """
 
 from __future__ import annotations
@@ -83,6 +113,8 @@ class NRUplinkSimulator:
         import sionna.phy
         from sionna.phy.channel import ApplyOFDMChannel, GenerateOFDMChannel
 
+        # Device and seeds first: everything below may draw random numbers or
+        # allocate tensors on Sionna's configured device.
         self.device = _select_device(cfg.device)
         sionna.phy.config.device = "cuda:0" if self.device.type == "cuda" else "cpu"
         sionna.phy.config.seed = cfg.seed
@@ -94,6 +126,8 @@ class NRUplinkSimulator:
         self.rx = build_receivers(self.transmitter, cfg)
         self.apply_channel = ApplyOFDMChannel()
 
+        # Serving and interferer channels on the padded FFT grid, each link
+        # normalised to unit average energy per RE.
         rg = self.transmitter.resource_grid
         self.serving_model = self._make_model(cfg.num_ue)
         self.gen_serving = GenerateOFDMChannel(self.serving_model, rg, normalize_channel=True)
@@ -110,7 +144,11 @@ class NRUplinkSimulator:
         return build_cdl_links(self.cfg, num_tx)
 
     def transmit(self, batch_size: int):
-        """PUSCH grid of every UE with the configured per-UE power normalisation."""
+        """PUSCH grid of every UE with the configured per-UE power normalisation.
+
+        Returns ``x [B, UE, A, T, Nfft]`` (data and DMRS, × ``layer_power_scale``)
+        and the transport blocks ``b [B, UE, Nb]``.
+        """
         x, b = self.transmitter(batch_size)
         scale = self.cfg.layer_power_scale
         if scale != 1.0:
@@ -118,7 +156,10 @@ class NRUplinkSimulator:
         return x, b
 
     def interferer_grid(self, batch_size: int, like: torch.Tensor) -> torch.Tensor:
-        """Unit-power Gaussian symbols of the interferers on the used subcarriers."""
+        """Unit-power Gaussian symbols of the interferers on the used subcarriers.
+
+        ``[B, I, A, T, Nfft]`` with the real dtype and device of ``like``.
+        """
         cfg = self.cfg
         return random_ofdm_grid(
             batch_size, cfg.num_interferers, cfg.resolved_ue_ant,
@@ -146,16 +187,20 @@ class NRUplinkSimulator:
         cfg = self.cfg
         self._draw_topology(batch_size, iot_db)
 
-        # Frequency-domain PUSCH grid and reference transport blocks.
+        # PUSCH grid x [B, UE, A, T, Nfft] and its transport blocks b [B, UE, Nb];
+        # N0 = 10^(-SNR_dB/10) per RX antenna and RE (unit channel energy).
         x, b = self.transmit(batch_size)
-        # x: [B, UE, A, T, Nfft]
-        # b: [B, UE, TB_bit]
-        no = snrdb_to_noise_var(snr_db)  # N0 = 10^(-SNR_dB / 10)
+        no = snrdb_to_noise_var(snr_db)
 
-        # Serving channel and the noiseless received grid.
-        h_s = self.gen_serving(batch_size)  # [B, 1, RX, UE, A, T, Nfft]
-        y_s = self.apply_channel(x, h_s)  # [B, 1, RX, T, Nfft]
+        # Serving signal through its channel, per RX antenna and RE
+        # y_s = Σ_{UE, A} h · x (no noise yet).
+        # h_s [B, 1, RX, UE, A, T, Nfft], y_s [B, 1, RX, T, Nfft]
+        h_s = self.gen_serving(batch_size)
+        y_s = self.apply_channel(x, h_s)
 
+        # Interferers only when IoT > 0: Gaussian symbols through their own
+        # channels, h_i [B, 1, RX, I, A, T, Nfft], y_i [B, 1, RX, T, Nfft];
+        # they are scaled to the IoT together with the noise draw below.
         h_i = y_i = None
         if iot_db > 0.0 and self.gen_int is not None:
             h_i = self.gen_int(batch_size)
@@ -177,7 +222,11 @@ class NRUplinkSimulator:
         return detection_keys(self.cfg.receivers, self.cfg.channel_estimators)
 
     def true_channel(self, h):
-        """True channel as the receiver sees it: used subcarriers, precoding and power scale."""
+        """True channel as the receiver sees it: used subcarriers, precoding and power scale.
+
+        ``[B, 1, RX, UE, A, T, Nfft] -> [B, 1, RX, UE, L, T, F]``, see
+        :func:`~nr_ul_sim.receivers.effective_channel`.
+        """
         return effective_channel(h, self.cfg.guard_carriers, self.rx.w, self.cfg.layer_power_scale)
 
     def estimate_csi(self, slot: dict[str, Any]) -> None:
@@ -185,9 +234,10 @@ class NRUplinkSimulator:
 
         Also stores the true channel as ``slot["h_perf"]`` when something needs
         it, and the first non-perfect estimate as ``slot["h_hat"]`` / ``slot["err_var"]``.
+        ``h_hat`` is ``[B, 1, RX, UE, L, T, F]``; ``err_var`` is broadcastable
+        to it (a zero scalar for ``perfect``). ``slot["no"]`` becomes a tensor.
         """
         y, no = slot["y"], slot["no"]
-        # y: [B, 1, RX, T, Nfft]
         if not torch.is_tensor(no):
             no = torch.tensor(no, device=y.device, dtype=y.real.dtype)
             slot["no"] = no
@@ -196,8 +246,7 @@ class NRUplinkSimulator:
             receiver_uses_perfect_csi(n, self.cfg.perfect_csi) for n in self.cfg.receivers
         )
         if need_perf:
-            # True channel on used subcarriers, with precoding and power scale.
-            slot["h_perf"] = self.true_channel(slot["h"])  # [B, 1, RX, UE, L, T, F]
+            slot["h_perf"] = self.true_channel(slot["h"])
 
         slot["csi"] = {}
         default = None
@@ -207,7 +256,6 @@ class NRUplinkSimulator:
                 err_var = torch.zeros((), dtype=h_hat.real.dtype, device=h_hat.device)
             else:
                 h_hat, err_var = self.rx.estimate(y, no, name)
-            # h_hat: [B, 1, RX, UE, L, T, F]
             slot["csi"][name] = (h_hat, err_var)
             if default is None and name != "perfect":
                 default = name
@@ -221,12 +269,14 @@ class NRUplinkSimulator:
 
         ``ideal_mmse``, ``perfect`` and ``cfg.perfect_csi`` use the true channel.
         IRC gets the interference covariance chosen by ``cfg.iot_cov``.
+        Returns ``b_hat [B, UE, Nb]``.
         """
         if "csi" not in slot and "h_hat" not in slot:
             self.estimate_csi(slot)
         y, no = slot["y"], slot["no"]
-        # y: [B, 1, RX, T, Nfft]
 
+        # CSI for the detector, h_hat [B, 1, RX, UE, L, T, F]: the true
+        # effective channel with zero error (genie), else the estimator's.
         if estimator is None:
             estimator = self.cfg.channel_estimators[0]
         use_true = estimator == "perfect" or receiver_uses_perfect_csi(
@@ -241,8 +291,10 @@ class NRUplinkSimulator:
             h_hat, err_var = slot["csi"][estimator]
         else:
             h_hat, err_var = slot["h_hat"], slot["err_var"]
-        # h_hat: [B, 1, RX, UE, L, T, F]
 
+        # Interference covariance R_iot for the shared IRC equalizer, which uses
+        # S = N0 I + diag(err_var) + R_iot. Every receiver resets it, so the
+        # value never leaks from one detection to the next.
         if receiver_name == "irc_real":
             # Cache received-signal-only CSI independently of the detector's
             # estimator, including when the detector is genie-aided.
@@ -252,7 +304,8 @@ class NRUplinkSimulator:
                 else:
                     slot["real_cov_csi"] = self.rx.real_cov_estimator(y, no)[0]
             if "real_covariance" not in slot:
-                # Per-band DMRS residual covariance, minus N0 I; equalizer adds N0 I back.
+                # Per-band DMRS residual covariance [B, F, RX, RX], minus N0 I;
+                # the equalizer adds N0 I back.
                 slot["real_covariance"] = irc_interference_covariance(
                     None,
                     y,
@@ -287,6 +340,7 @@ class NRUplinkSimulator:
         return self.rx.decode(y, h_hat, err_var, no, receiver_name)
 
     def _enough_errors(self, stats: dict[str, ErrorStats]) -> bool:
+        """Stopping rule: every curve has both the bit- and the block-error target."""
         cfg = self.cfg
         return all(
             s.bit_errors >= cfg.num_target_bit_errors
@@ -295,7 +349,11 @@ class NRUplinkSimulator:
         )
 
     def measure_point(self, snr_db: float, iot_db: float) -> dict[str, ErrorStats]:
-        """Monte-Carlo BER/BLER of every (receiver, estimator) at one (SNR, IoT) point."""
+        """Monte-Carlo BER/BLER of every (receiver, estimator) at one (SNR, IoT) point.
+
+        Up to ``max_mc_iter`` batches of ``batch_size`` slots; stops early once
+        :meth:`_enough_errors`. Returns ``{curve key: ErrorStats}``.
+        """
         cfg = self.cfg
         keys = self._keys()
         stats = {key: ErrorStats() for key, _, _ in keys}
@@ -317,6 +375,7 @@ class NRUplinkSimulator:
         Returns ``{"config", "device", "duration_s", "iot": {str(iot): {key: curve}}}``
         where a curve has ``snr_db``, ``ber``, ``bler``, ``stats``,
         ``working_point_db`` and ``working_point_bler_db`` (``None`` = not reached).
+        ``snr_db`` / ``iot_db`` override the lists of the configuration.
         """
         cfg = self.cfg
         snr_db = list(cfg.snr_db if snr_db is None else snr_db)
@@ -329,6 +388,7 @@ class NRUplinkSimulator:
         return campaign
 
     def _sweep_snr(self, snr_db: list[float], iot_db: float, verbose: bool):
+        """All curves over ``snr_db`` at one IoT, with working points: ``{key: curve dict}``."""
         cfg = self.cfg
         names = [key for key, _, _ in self._keys()]
         results = {name: SweepResult(snr_db=list(snr_db)) for name in names}
@@ -355,6 +415,7 @@ class NRUplinkSimulator:
                 results[name].bler.append(st.bler)
                 results[name].stats.append(st.as_dict())
 
+        # Working points: SNR where BER / BLER cross their targets (log interpolation).
         out = {}
         for name, res in results.items():
             res.working_point_db = working_point_snr(res.snr_db, res.ber, cfg.target_ber)

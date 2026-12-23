@@ -26,6 +26,31 @@ UMi/UMa (TR 38.901 7.5): one single-sector drop per configuration (UE
 positions, indoor state, LoS state, UE velocities), the large-scale
 parameters of that drop and its clusters/rays are generated once and tiled
 over the batch by :class:`FrozenSystemLevelChannel`.
+
+CDL construction, per link (:func:`randomize_cdl_table`, then Sionna's CDL):
+
+* cluster powers P_n are the table powers in linear scale, normalised to
+  Σ P_n = 1; delays are the normalised table delays τ_n (unit RMS delay
+  spread), each nonzero one multiplied by exp(N(0, CLUSTER_DELAY_JITTER²)),
+  and Sionna scales them by the drawn DS: τ_n [s] = τ_n · ds_ns · 1e-9;
+* cluster angles: scaled and shifted by eq. 7.7-5 around the power-weighted
+  mean (circular mean for azimuths, linear mean for zeniths), then jittered by
+  N(0, 5°) in azimuth and N(0, 2°) in zenith; azimuths are wrapped to
+  [-180°, 180°), zeniths clipped to [0°, 180°];
+* inside Sionna each cluster is split into 20 rays with the per-ray offsets of
+  Table 7.5-3 scaled by the table's cluster spreads (eq. 7.7-0a), and for
+  CDL-D the first table entry is the specular LoS ray with power ratio K.
+
+Sionna then forms every ray's coefficient per TR 38.901 eq. 7.5-22 / 7.5-28:
+antenna field patterns at the ray angles, a polarisation matrix with random
+initial phases and the cross-polarisation ratio, the array response
+exp(j2π · r̂ᵀ · d / λ) of each antenna element position d at both ends
+(r̂ = unit vector of the ray direction), and the Doppler term
+exp(j2π · r̂_UEᵀ · v · t / λ) of the moving UE with velocity v
+(:func:`speed_to_velocity`, horizontal plane). The time samples t are the
+OFDM symbol instants, so the channel varies within the slot. The simulator's
+``GenerateOFDMChannel(..., normalize_channel=True)`` turns the CIR into
+h [B, 1, RX, UE, A, T, Nfft] with unit average energy per RE.
 """
 
 from __future__ import annotations
@@ -60,21 +85,29 @@ INDOOR_PROBABILITY = 0.3              # UMi/UMa drops
 # ---------------------------------------------------------------------------
 
 def log_uniform(rng: np.random.Generator, lo: float, hi: float) -> float:
+    """One draw x = exp(U(ln lo, ln hi)): uniform in dB / on a log axis."""
     return float(math.exp(rng.uniform(math.log(lo), math.log(hi))))
 
 
 def wrap180(x):
+    """Wrap angles [deg] to [-180, 180)."""
     return (np.asarray(x, dtype=float) + 180.0) % 360.0 - 180.0
 
 
 def speed_to_velocity(speed_kmh: float, azimuth_deg: float) -> list[float]:
+    """Horizontal velocity [vx, vy, 0] in m/s for a speed and heading."""
     v = speed_kmh / 3.6
     a = math.radians(azimuth_deg)
     return [v * math.cos(a), v * math.sin(a), 0.0]
 
 
 def sample_cdl_link(rng: np.random.Generator, channel: str) -> dict[str, Any]:
-    """Large-scale parameters of one CDL link (one UE or one interferer)."""
+    """Large-scale parameters of one CDL link (one UE or one interferer).
+
+    The draws are made in a fixed order from ``rng``; ``jitter_seed`` seeds a
+    separate generator for the per-cluster jitter of :func:`randomize_cdl_table`,
+    so the jitter does not shift the campaign stream.
+    """
     p = {
         "ds_ns": log_uniform(rng, *DS_NS_RANGE),
         "speed_kmh": float(rng.uniform(*SPEED_KMH_RANGE)),
@@ -99,7 +132,10 @@ def sample_cdl_link(rng: np.random.Generator, channel: str) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 def circular_mean_spread(angles_deg, powers) -> tuple[float, float]:
-    """Power-weighted circular mean and angular spread (TR 38.901 A.1) [deg]."""
+    """Power-weighted circular mean and angular spread (TR 38.901 A.1) [deg].
+
+    z = Σ P_n e^{jφ_n} / Σ P_n, mean = arg z, spread = √(−2 ln |z|).
+    """
     w = np.asarray(powers, dtype=float)
     z = np.sum(w * np.exp(1j * np.deg2rad(angles_deg))) / np.sum(w)
     spread = math.sqrt(max(-2.0 * math.log(max(abs(z), 1e-12)), 0.0))
@@ -107,6 +143,7 @@ def circular_mean_spread(angles_deg, powers) -> tuple[float, float]:
 
 
 def linear_mean_spread(angles_deg, powers) -> tuple[float, float]:
+    """Power-weighted mean μ = Σ P θ / Σ P and RMS spread √(Σ P (θ − μ)² / Σ P) [deg]."""
     w = np.asarray(powers, dtype=float)
     a = np.asarray(angles_deg, dtype=float)
     mu = float(np.sum(w * a) / np.sum(w))
@@ -114,16 +151,22 @@ def linear_mean_spread(angles_deg, powers) -> tuple[float, float]:
 
 
 def scale_azimuth(angles_deg, powers, ratio: float, new_mean_deg: float):
+    """Eq. 7.7-5 on azimuths: φ' = wrap(ratio · wrap(φ − μ) + μ_new), μ circular mean."""
     mu, _ = circular_mean_spread(angles_deg, powers)
     return wrap180(ratio * wrap180(np.asarray(angles_deg) - mu) + new_mean_deg)
 
 
 def scale_zenith(angles_deg, powers, ratio: float, new_mean_deg: float):
+    """Eq. 7.7-5 on zeniths: θ' = clip(ratio · (θ − μ) + μ_new, 0, 180), μ linear mean.
+
+    The clip can make the achieved spread smaller than ratio × model spread.
+    """
     mu, _ = linear_mean_spread(angles_deg, powers)
     return np.clip(ratio * (np.asarray(angles_deg, dtype=float) - mu) + new_mean_deg, 0.0, 180.0)
 
 
 def load_cdl_table(channel: str, spec_version: str = "19.2") -> dict:
+    """Sionna's CDL-B/C/D JSON table (powers in dB, normalised delays, angles in deg)."""
     from sionna.phy.channel.tr38901 import models
 
     source = models.parameter_file(
@@ -138,7 +181,13 @@ def randomize_cdl_table(table: dict, link: dict) -> dict:
     Returns the JSON overrides for Sionna's CDL loader (normalised delays and
     the four cluster angles in downlink convention) and the resulting
     statistics, before and after the change.
+
+    Powers are not changed (only normalised for the statistics); CDL-D's LoS
+    entry is treated like any cluster here and split off later by Sionna.
+    All arrays are per table cluster, [n].
     """
+    # Linear cluster powers with Σ P_n = 1, normalised delays, downlink-
+    # convention angles: AoD/ZoD at the BS, AoA/ZoA at the UE.
     powers = np.power(10.0, np.asarray(table["powers"], dtype=float) / 10.0)
     powers = powers / powers.sum()
     delays = np.asarray(table["delays"], dtype=float)
@@ -147,6 +196,7 @@ def randomize_cdl_table(table: dict, link: dict) -> dict:
     ue_az = np.asarray(table["aoa"], dtype=float)
     ue_zen = np.asarray(table["zoa"], dtype=float)
 
+    # Mean and spread of the unmodified table (model_*), for the record.
     stats: dict[str, float] = {}
     for tag, ang, circ in (("bs_as", bs_az, True), ("bs_zs", bs_zen, False),
                            ("ue_as", ue_az, True), ("ue_zs", ue_zen, False)):
@@ -154,12 +204,19 @@ def randomize_cdl_table(table: dict, link: dict) -> dict:
         stats[f"model_{tag}_mean_deg"] = mu
         stats[f"model_{tag}_deg"] = sp
 
+    # Angular scaling, eq. 7.7-5, on both link ends. The BS-side means are
+    # drawn absolute values (UE position in the sector); the UE zenith mean is
+    # the model mean shifted by a drawn offset.
     ue_zen_mean = stats["model_ue_zs_mean_deg"] + link["ue_zen_shift_deg"]
     bs_az = scale_azimuth(bs_az, powers, link["bs_as_ratio"], link["bs_az_mean_deg"])
     bs_zen = scale_zenith(bs_zen, powers, link["bs_zs_ratio"], link["bs_zen_mean_deg"])
     ue_az = scale_azimuth(ue_az, powers, link["ue_as_ratio"], link["ue_az_mean_deg"])
     ue_zen = scale_zenith(ue_zen, powers, link["ue_zs_ratio"], ue_zen_mean)
 
+    # Per-cluster jitter from the link's own generator (draw order below is
+    # part of the reproducible stream): Gaussian angle offsets, then a
+    # log-normal factor exp(N(0, σ²)) on every nonzero delay, so zero-delay
+    # clusters (the first one, and the LoS ray of CDL-D) stay at τ = 0.
     jrng = np.random.default_rng(link["jitter_seed"])
     n = len(delays)
     bs_az = wrap180(bs_az + jrng.normal(0.0, CLUSTER_AZ_JITTER_DEG, n))
@@ -174,6 +231,8 @@ def randomize_cdl_table(table: dict, link: dict) -> dict:
         mu, sp = (circular_mean_spread if circ else linear_mean_spread)(ang, powers)
         stats[f"{tag}_mean_deg"] = mu
         stats[f"{tag}_deg"] = sp
+    # RMS spread of the jittered normalised delays, √(Σ P τ² − (Σ P τ)²);
+    # the physical DS of the link is norm_rms_ds · ds_ns.
     w = powers
     mean_d = float(np.sum(w * delays))
     stats["norm_rms_ds"] = float(math.sqrt(max(np.sum(w * delays**2) - mean_d**2, 0.0)))
@@ -192,6 +251,7 @@ def randomize_cdl_table(table: dict, link: dict) -> dict:
 
 
 def _random_cdl_class():
+    """Build the CDL subclass lazily, so importing this module does not import Sionna."""
     from sionna.phy.channel.tr38901 import CDL
     import sionna.phy.channel.tr38901.cdl as cdl_module
 
@@ -204,6 +264,11 @@ def _random_cdl_class():
             super().__init__(**kwargs)
 
         def _load_parameters(self) -> None:
+            # Sionna reads the table through models.load_json inside
+            # _load_parameters; patch it for the duration of the call so the
+            # parent's processing (LoS split, delay scaling, rays, uplink
+            # swap) runs on the overridden delays and angles. The drawn
+            # K-factor then replaces the one Sionna derived from the table.
             original = cdl_module.models.load_json
             overrides = self._nrul_overrides
 
@@ -226,7 +291,13 @@ def _random_cdl_class():
 
 
 def build_random_cdl(cfg, links: list[dict]):
-    """IndependentLinkChannel of randomised CDL links; returns (model, per-link info)."""
+    """IndependentLinkChannel of randomised CDL links; returns (model, per-link info).
+
+    Also returns per-link arrays (delays in s, linear powers, angles in deg,
+    downlink convention) that the campaign saves next to its JSON record.
+    One RandomCDL per link (UE or interferer); IndependentLinkChannel stacks
+    them on the transmitter axis.
+    """
     from .channels import IndependentLinkChannel, make_array
 
     RandomCDL = _random_cdl_class()
@@ -267,6 +338,7 @@ def build_random_cdl(cfg, links: list[dict]):
 # ---------------------------------------------------------------------------
 
 def _tile(t: torch.Tensor | None, batch_size: int):
+    """Repeat a batch-1 tensor batch_size times along dim 0; non-tensors pass through."""
     if t is None or not torch.is_tensor(t):
         return t
     return t.repeat(batch_size, *([1] * (t.dim() - 1)))
@@ -278,6 +350,11 @@ class FrozenSystemLevelChannel:
     ``set_topology`` must have been called on ``model`` with batch size 1. Each
     call tiles the frozen quantities over the batch; Sionna draws fresh random
     ray phases per batch example, which is the small-scale fading.
+
+    ``__call__`` follows the steps of Sionna's system-level model (topology,
+    channel coefficients, step 12 path loss / shadow fading) but replaces the
+    per-call LSP and ray draws by the frozen ones. Like a Sionna channel model
+    it returns ``h [B, 1, RX, UE, A, paths, time]`` and ``delays [B, 1, UE, paths]``.
     """
 
     def __init__(self, model):
@@ -291,6 +368,9 @@ class FrozenSystemLevelChannel:
 
         m, sc, lsp = self.model, self.model._scenario, self.lsp
         b = int(batch_size)
+        # Tile every ray tensor (powers, delays, angles, XPR, ...) to the batch.
+        # phases = None makes the coefficient generator draw new random
+        # initial phases per example.
         rays = copy.copy(self.rays)
         for name, value in vars(self.rays).items():
             if torch.is_tensor(value):
@@ -309,10 +389,16 @@ class FrozenSystemLevelChannel:
             tx_orientations=_tile(sc.ut_orientations if uplink else sc.bs_orientations, b),
             rx_orientations=_tile(sc.bs_orientations if uplink else sc.ut_orientations, b),
         )
+        # cDS: intra-cluster delay spread [ns -> s] used to split the strongest
+        # clusters into sub-clusters (TR 38.901 7.5 step 11).
         c_ds = _tile(sc.get_param("cDS"), b) * 1e-9
         k_factor = _tile(lsp.k_factor, b)
         sf = _tile(lsp.sf, b)
         pathloss = _tile(getattr(lsp, "pathloss", None), b)
+        # The scenario stores everything with axes [B, BS, UT, ...] in downlink
+        # convention. For the uplink the UT is the transmitter: swap the BS/UT
+        # axes (p5 swaps dims 1 and 2) and exchange departure and arrival
+        # angles, as Sionna's own uplink path does.
         if uplink:
             p5 = (0, 2, 1, 3, 4)
             rays.aod, rays.aoa = rays.aoa.permute(*p5), rays.aod.permute(*p5)
@@ -336,6 +422,10 @@ class FrozenSystemLevelChannel:
             c_ds = c_ds.permute(0, 2, 1)
             k_factor = k_factor.permute(0, 2, 1)
             sf = sf.permute(0, 2, 1)
+        # Ray coefficients with array response and Doppler (eq. 7.5-22 / 7.5-28),
+        # h: [B, num_tx, num_rx, paths, rx_ant, tx_ant, time]; then path loss
+        # and shadow fading, and Sionna's output layout
+        # [B, num_rx, rx_ant, num_tx, tx_ant, paths, time].
         h, delays = m._cir_sampler(num_time_steps, sampling_frequency, k_factor, rays, topology, c_ds)
         h = m._step_12(h, sf, pathloss)
         h = h.permute(0, 2, 4, 1, 5, 3, 6).detach()
@@ -349,7 +439,14 @@ def _np(t) -> np.ndarray:
 
 def build_frozen_system_level(cfg, num_ut: int, rng: np.random.Generator, *,
                               speed_kmh_range=None, indoor_speed_kmh_range=None):
-    """Draw one drop with ``num_ut`` UEs; returns (channel, per-UE info, arrays)."""
+    """Draw one drop with ``num_ut`` UEs; returns (channel, per-UE info, arrays).
+
+    Sionna draws the UE positions, orientations and indoor state (torch RNG,
+    velocities set to zero there); the UE speeds and headings are then drawn
+    from ``rng`` (indoor UEs from the indoor range) and set on the topology,
+    which also draws the LoS state and LSPs. The rays are drawn once in
+    :class:`FrozenSystemLevelChannel`.
+    """
     from sionna.phy.channel import gen_single_sector_topology
 
     from .channels import build_system_level_channel
@@ -371,6 +468,8 @@ def build_frozen_system_level(cfg, num_ut: int, rng: np.random.Generator, *,
     model.set_topology(ut_loc, bs_loc, ut_orient, bs_orient, velocities, in_state)
     frozen = FrozenSystemLevelChannel(model)
 
+    # Per-UE record of the drop (batch index 0, BS 0). Scenario tensors are
+    # [B, BS, UT] in downlink convention: *_aod / *_zod are the BS-side angles.
     sc, lsp, rays = model._scenario, frozen.lsp, frozen.rays
     info = []
     for u in range(num_ut):

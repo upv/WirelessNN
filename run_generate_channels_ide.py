@@ -1,8 +1,13 @@
-"""Edit settings and run this file in an IDE; channel artifacts are reusable."""
+"""Edit settings and run this file in an IDE; channel artifacts are reusable.
+
+Builds a channel bank: one frozen OFDM channel per channel group of the
+wp_study plan in CONFIG (denoiserx_lab.workflow.generate_channels). The bank
+is the input of the dataset and statistics launchers.
+"""
 from pathlib import Path
 BASE = Path(__file__).resolve().parent
 DEVICE = "cuda"  # Set "cpu" before running on a machine without CUDA.
-CONFIG = BASE / "configs/denoiserx_lab.json"
+CONFIG = BASE / "configs/denoiserx_lab.json"  # wp_study configuration (channels, scenarios, grid).
 OUTPUT = BASE / "runs/channel_bank"
 
 EXISTING_OUTPUT = "reuse"  # error, archive; channel banks also support reuse.

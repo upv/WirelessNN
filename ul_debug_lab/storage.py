@@ -1,4 +1,17 @@
-"""Numeric replay bundles and strict aligned measured-IQ ingestion."""
+"""Numeric replay bundles and strict aligned measured-IQ ingestion.
+
+Disk side of the IQ debugger:
+
+    save_capture / load_capture   ``<slot>/capture/{arrays.npz, manifest.json}``,
+                                  schema "ul-debug-iq-v1", SHA-256 checked
+    load_measured                 one synchronized measured slot from a
+                                  "ul-debug-measured-v1" manifest -> Capture
+    save_trace                    every tensor of a SlotTrace -> trace.npz + shapes.json
+    runtime_metadata, write_report, write_json, sha256
+
+Measured IQ enters the uplink chain at the same point as synthetic IQ (before
+CP removal), so the same receiver stages and counts apply to both.
+"""
 
 from dataclasses import asdict, fields
 import hashlib
@@ -15,6 +28,7 @@ from .waveform import Capture
 
 
 def write_json(path, value):
+    """Write indented JSON; NaN/inf are rejected so missing values stay null."""
     Path(path).write_text(json.dumps(value, indent=2, allow_nan=False) + "\n")
 
 
@@ -23,7 +37,11 @@ def sha256(path):
 
 
 def save_capture(root, capture, cfg):
-    """Use a new private directory; never acquire or remove another run's lock."""
+    """Use a new private directory; never acquire or remove another run's lock.
+
+    Tensor fields of ``Capture`` go to arrays.npz (by field name), all other
+    fields and the full ``SimConfig`` to manifest.json with the NPZ checksum.
+    """
     root = Path(root)
     root.mkdir(parents=True, exist_ok=False)
     arrays = {
@@ -50,6 +68,11 @@ def save_capture(root, capture, cfg):
 
 
 def load_capture(root, device):
+    """Load a saved capture after schema, checksum and array-list checks.
+
+    Returns:
+        (Capture with tensors on ``device``, saved SimConfig dict).
+    """
     root = Path(root)
     meta = json.loads((root / "manifest.json").read_text())
     if (
@@ -76,6 +99,13 @@ def load_measured(path, tx, device):
     actual pilots and reserved mask, noise variance, selection provenance, and
     a SimConfig describing exactly the supported full-slot PUSCH allocation.
     No truth/TB reference is inferred from successfully decoded data.
+
+    The slot is cut at ``start_sample`` (first CP sample) and de-rotated by
+    the declared CFO, s[n] · exp(-j2π · cfo · n / fs) with the absolute sample
+    index n, the same convention as ``ofdm_demodulate``.
+
+    Returns:
+        Capture with iq [1, RX, Ns] complex64, no truth or payload.
     """
     path = Path(path).resolve()
     meta = json.loads(path.read_text())
@@ -93,9 +123,10 @@ def load_measured(path, tx, device):
         format=meta["format"],
         channels=cfg.num_rx_ant,
         scale=meta.get("scale", 1.0),
-    )
+    )  # [RX, sample]
     start, cp = meta["start_sample"], meta["cp_lengths"]
     # Reuse the established validation for bounds, CP and explicit CFO.
+    # The demodulated grid itself is discarded.
     ofdm_demodulate(
         iq,
         fft_size=cfg.fft_size,
@@ -106,10 +137,13 @@ def load_measured(path, tx, device):
     )
     if len(cp) != cfg.num_ofdm_symbols:
         raise ValueError("CP list does not cover the configured allocation")
+    # Cut exactly one slot (Ns samples) and remove the CFO: iq [RX, Ns].
     size = sum(cp) + cfg.fft_size * len(cp)
     n = np.arange(start, start + size)
     phase = np.exp(-2j * np.pi * meta.get("cfo_hz", 0.0) * n / meta["sample_rate_hz"])
     iq = (iq[:, start : start + size] * phase).astype(np.complex64)
+    # The recorded grant must equal what the configured transmitter would send:
+    # reserved/data mask, DMRS values per port and the allocated FFT bins.
     with np.load(path.parent / meta["grant_file"], allow_pickle=False) as grant:
         pilots = pilot_grid(tx.pilot_pattern).cpu().numpy()
         if not np.array_equal(
@@ -137,7 +171,11 @@ def load_measured(path, tx, device):
 
 
 def save_trace(root, trace):
-    """Full named numerical intermediates, plus shapes/axes described in README."""
+    """Full named numerical intermediates, plus shapes/axes described in README.
+
+    SlotTrace tensors keep their field name; ReceiverTrace tensors are stored
+    as "<estimator>__<receiver>/<field>".
+    """
     arrays = {
         f.name: getattr(trace, f.name).detach().cpu().numpy()
         for f in fields(trace)
@@ -159,7 +197,11 @@ def save_trace(root, trace):
 
 
 def runtime_metadata(device, checkpoints):
-    """Record software and local source identity without machine or user details."""
+    """Record software and local source identity without machine or user details.
+
+    ``debug_source_sha256`` hashes the names and bytes of every ul_debug_lab/*.py,
+    so any source edit (comments included) changes it.
+    """
     from importlib.metadata import version
     import subprocess
 
@@ -188,7 +230,10 @@ def runtime_metadata(device, checkpoints):
 
 
 def write_report(root, rows):
-    """Human-readable counts complement the machine-readable report and figures."""
+    """Human-readable counts complement the machine-readable report and figures.
+
+    ``rows`` are the pooled rows of ``run_debug.aggregate``.
+    """
     lines = [
         "# UL processing debug report",
         "",

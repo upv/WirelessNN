@@ -31,8 +31,17 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
+# The module docstring is the --help text. Process layout: the launcher writes
+# the plan once, then starts ``--workers`` copies of itself with ``--worker K``;
+# worker K runs the configurations with ``id % workers == K`` through
+# ``nr_ul_sim.random_campaign.run_config`` (adaptive BER = 1e-2 working-point
+# search of the IRC receiver, all estimators on the same slots) and appends
+# one JSON record per configuration. Resuming works because finished ids are
+# read back from the result files.
+
 
 def _json_default(o):
+    """JSON encoder fallback for numpy scalars and arrays."""
     if isinstance(o, (np.integer,)):
         return int(o)
     if isinstance(o, (np.floating,)):
@@ -45,6 +54,7 @@ def _json_default(o):
 
 
 def done_ids(out: Path) -> set[int]:
+    """Ids of every configuration that already has a complete record in ``results/``."""
     ids = set()
     for f in (out / "results").glob("worker_*.jsonl"):
         with open(f) as fh:
@@ -66,11 +76,19 @@ def _gpu_name() -> str:
 
 
 def load_plan(out: Path) -> list[dict]:
+    """Planned configurations from ``plan.jsonl``."""
     with open(out / "plan.jsonl") as fh:
         return [json.loads(line) for line in fh if line.strip()]
 
 
 def write_plan(args, out: Path) -> None:
+    """Write ``plan.jsonl`` and ``campaign_config.json`` unless a plan already exists.
+
+    The plan is drawn by ``plan_configs`` from ``--seed`` only, so the same
+    command always plans the same configurations; the config file records the
+    arguments and every upper-case parameter range of ``random_channels`` plus
+    the SNR / IoT ranges of ``random_campaign``.
+    """
     from nr_ul_sim import random_channels as rc
     from nr_ul_sim import random_campaign as rcamp
 
@@ -102,6 +120,14 @@ def write_plan(args, out: Path) -> None:
 
 
 def worker(args, out: Path, k: int) -> None:
+    """Run the unfinished configurations of worker ``k`` (``id % workers == k``).
+
+    Per configuration: the record goes to ``results/worker_K.jsonl``, the
+    cluster / drop arrays to ``arrays/ID.npz`` and a summary line to the log
+    (``name=WP`` for a found working point, ``name=>X`` / ``name=<X`` for a
+    right / left censored one with its bound). An exception is logged to
+    ``errors.jsonl`` and the worker continues.
+    """
     import sionna.phy
     import torch
 
@@ -150,6 +176,7 @@ def worker(args, out: Path, k: int) -> None:
 
 
 def main() -> int:
+    """Launcher (plan + worker processes + ``DONE`` marker) or, with ``--worker``, one worker."""
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--out", required=True)
     p.add_argument("--per-model", type=int, default=1000)

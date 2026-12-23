@@ -6,6 +6,20 @@ Training samples are random contiguous PRB crops (4..68 PRB, one length per batc
 full band with probability --p-full) of the per-(rx antenna, layer) slices; validation
 is always on the whole 68-PRB band, same val split as Channelformer, so the numbers are
 directly comparable with the Channelformer checkpoint's "val_nmse_db_by_snr".
+
+Data (``channelformer/gen_data.py``): per (rx antenna, layer) slice the despread DMRS
+LS blocks ``<split>_blk.npy`` [N, D, M] complex64, the true channel ``<split>_tgt.npy``
+[N, T, F, 2] float16 (real/imag last), the nominal SNR ``<split>_snr.npy`` [N] and the
+scenario ``<split>_meta.json``. Several folders with the same layout are concatenated.
+
+Training recipe: AdamW (lr --lr, weight decay 1e-4), one-cycle learning-rate schedule
+(5 % warm-up, cosine decay over all steps), gradient-norm clip 1, Huber loss
+(delta 1) or MSE on the RMS-normalised real/imag grid [n, 2, T, F]. Optional
+timing-offset augmentation (--tau-max-ns). After every epoch the whole-band
+validation NMSE is computed; the best epoch is saved to <out>/model.pt together with
+the per-SNR error-variance table that ``plugin.py`` hands to the detector. Models
+without weights (windows, lmmse_exp) are only evaluated, which still writes a
+checkpoint holding their configuration and table.
 """
 
 from __future__ import annotations
@@ -23,6 +37,7 @@ from models import BLOCK_SC, BLOCKS_PER_PRB, LSGrid, build, estimate_slices, to_
 
 
 def load(data: Path, name: str):
+    """One split of a gen_data.py folder: blocks [N, D, M], target [N, T, F, 2], SNR [N], meta [N]."""
     blk = torch.from_numpy(np.load(data / f"{name}_blk.npy"))
     tgt = torch.from_numpy(np.load(data / f"{name}_tgt.npy", mmap_mode="r")[:])
     snr = np.load(data / f"{name}_snr.npy")
@@ -32,6 +47,7 @@ def load(data: Path, name: str):
 
 
 def load_many(dirs, name):
+    """``load`` for several folders, concatenated along the slice axis."""
     parts = [load(d, name) for d in dirs]
     if len(parts) == 1:
         return parts[0]
@@ -40,6 +56,7 @@ def load_many(dirs, name):
 
 
 def channel_of(m):
+    """Channel name of one meta entry ((channel, ds, speed) list, dict, or plain string)."""
     if isinstance(m, (list, tuple)):
         return str(m[0])
     if isinstance(m, dict):
@@ -48,15 +65,24 @@ def channel_of(m):
 
 
 def make_batch(blk, tgt, idx, n_prb, dev, rng, tau_max_s=0.0, scs_hz=30e3):
+    """Training batch: a random crop of ``n_prb`` contiguous PRBs of the slices ``idx``.
+
+    The crop start is drawn once and shared by the whole batch, so all samples have
+    the same length. Returns x [n, 2, D, 3·n_prb] (``to_input``) and the target
+    [n, 2, T, 12·n_prb] divided by the same per-slice RMS scale as the input.
+    """
     m_all = blk.shape[-1]
     p_all = m_all // BLOCKS_PER_PRB
     p0 = int(rng.integers(0, p_all - n_prb + 1))
     b0, b1 = p0 * BLOCKS_PER_PRB, (p0 + n_prb) * BLOCKS_PER_PRB
-    b = blk[idx, :, b0:b1]
-    t = tgt[idx, :, b0 * BLOCK_SC:b1 * BLOCK_SC].float()                         # [n, S, F, 2]
+    b = blk[idx, :, b0:b1]                                                         # [n, D, M]
+    t = tgt[idx, :, b0 * BLOCK_SC:b1 * BLOCK_SC].float()                         # [n, T, F, 2]
     if tau_max_s > 0:
-        # timing-offset augmentation: a delay tau is a phase ramp exp(-j 2 pi k df tau) over
-        # subcarriers k; applied to both the LS input (block centres) and the target
+        # Timing-offset augmentation: a delay tau is a phase ramp exp(-j 2 pi k df tau) over
+        # subcarriers k; applied to both the LS input (block centres) and the target.
+        # One tau ~ U[-tau_max, tau_max] per sample; k counts from the crop start, which
+        # only adds a common phase to input and target. Block m is placed at
+        # 4m + 1.5 (geometric block middle; the CDM-group-0 pilot centroid is 4m + 1).
         tau = torch.as_tensor(rng.uniform(-tau_max_s, tau_max_s, len(b)), dtype=torch.float64)
         k_sc = torch.arange(t.shape[2], dtype=torch.float64)
         k_bl = torch.arange(b.shape[-1], dtype=torch.float64) * BLOCK_SC + (BLOCK_SC - 1) / 2
@@ -66,12 +92,14 @@ def make_batch(blk, tgt, idx, n_prb, dev, rng, tau_max_s=0.0, scs_hz=30e3):
         tc = torch.complex(t[..., 0], t[..., 1]) * ph_sc[:, None, :].to(torch.complex64)
         t = torch.stack([tc.real, tc.imag], -1)
     x, scale = to_input(b)
-    t = t.permute(0, 3, 1, 2)                                                      # [n, 2, S, F]
+    t = t.permute(0, 3, 1, 2)                                                      # [n, 2, T, F]
     return x.to(dev), (t / scale[:, None, None, None]).to(dev)
 
 
 def ramp(tau_s, n, scs_hz, offset=0.0):
     """Phase ramps exp(-j 2 pi (k + offset) df tau) [len(tau), n] complex64."""
+    # Blocks: n = M, scs_hz = 4·scs and offset 1.5/4, i.e. k = m + 0.375 block spacings
+    # = subcarrier 4m + 1.5. Subcarriers: n = F, offset 0.
     k = torch.arange(n, dtype=torch.float64) + offset
     tau = torch.as_tensor(tau_s, dtype=torch.float64)
     return torch.polar(torch.ones(1, dtype=torch.float64), -2 * math.pi * scs_hz * tau[:, None] * k).to(torch.complex64)
@@ -79,7 +107,11 @@ def ramp(tau_s, n, scs_hz, offset=0.0):
 
 @torch.no_grad()
 def evaluate(net, blk, tgt, dev, bs=512, tau_s=None, scs_hz=30e3):
-    """Whole-band error per slice; tau_s (per slice, seconds) applies a timing offset."""
+    """Whole-band error per slice; tau_s (per slice, seconds) applies a timing offset.
+
+    Returns err [N] = mean over (T, F) of |h_hat - h|² and pw [N] = mean of |h|², both
+    in the unnormalised units of the dataset.
+    """
     net.eval()
     err = np.zeros(len(blk))
     pw = np.zeros(len(blk))
@@ -101,6 +133,11 @@ def evaluate(net, blk, tgt, dev, bs=512, tau_s=None, scs_hz=30e3):
 
 
 def summarise(err, pw, snr, meta, bins):
+    """Pooled NMSE: overall, per SNR bin and per channel, NMSE = 10·log10(Σ err / Σ pw).
+
+    Also returns the mean MSE per SNR bin (NaN for empty bins), the error-variance
+    table stored in the checkpoint.
+    """
     by_snr, mse = [], []
     for lo, hi in zip(bins[:-1], bins[1:]):
         sel = (snr >= lo) & (snr < hi)
@@ -112,6 +149,8 @@ def summarise(err, pw, snr, meta, bins):
 
 
 class Identity(torch.nn.Module):
+    """Plain ``LSGrid`` interpolation in the model interface: the reference every model must beat."""
+
     def __init__(self, dmrs, n_sym):
         super().__init__()
         self.ls = LSGrid(dmrs, n_sym)
@@ -170,6 +209,7 @@ def main():
     else:
         opt = torch.optim.AdamW(net.parameters(), lr=args.lr, weight_decay=1e-4)
         steps_ep = math.ceil(len(tr_blk) / args.batch)
+        # One-cycle schedule stepped per batch: 5 % warm-up to --lr, then cosine annealing.
         sched = torch.optim.lr_scheduler.OneCycleLR(opt, args.lr, total_steps=args.epochs * steps_ep,
                                                     pct_start=0.05)
     loss_fn = torch.nn.HuberLoss(delta=1.0) if args.loss == "huber" else torch.nn.MSELoss()
@@ -181,6 +221,8 @@ def main():
         perm = torch.as_tensor(rng.permutation(len(tr_blk)))
         tot = 0.0
         for i in range(0, len(perm) if n_par else 0, args.batch):
+            # Crop length per batch: the whole band with probability --p-full, else
+            # uniform in [--min-prb, all PRBs], so the model learns band edges anywhere.
             n_prb = p_all if rng.random() < args.p_full else int(rng.integers(args.min_prb, p_all + 1))
             x, y = make_batch(tr_blk, tr_tgt, perm[i:i + args.batch], n_prb, dev, rng,
                               args.tau_max_ns * 1e-9, args.scs_khz * 1e3)
@@ -205,6 +247,9 @@ def main():
         tau_txt = f" val+tau {tau_overall:.2f} dB" if tau_overall is not None else ""
         print(f"ep {ep + 1:3d} loss {tot / len(perm):.5f} val {overall:.2f} dB{tau_txt} "
               f"(-10: {by_snr[0]:.1f}, 10: {by_snr[10]:.1f}, 30: {by_snr[-1]:.1f}) [{mins:.1f} min]", flush=True)
+        # Keep the best epoch. The error-variance table is the per-SNR MSE of that
+        # epoch (with timing offsets when they are used); empty SNR bins are filled
+        # by interpolation in log(MSE).
         if sel_metric < best:
             best = sel_metric
             ok = np.isfinite(mse)

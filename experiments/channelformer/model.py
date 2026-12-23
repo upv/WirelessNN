@@ -9,6 +9,10 @@ paper's input length. The network outputs the 14 x 144 window; a 68-PRB slot is
 assembled from 17 overlapping windows, keeping the central 4 PRB of each
 (windows are clamped at the band edges).
 
+Place in the uplink chain: channel estimation between the received grid and the
+detector, as an nr_ul_sim plugin (``plugin.py``). Data come from ``gen_data.py``,
+training is ``train.py``, the BLER/NMSE campaign ``run_campaign.py``.
+
 Layer by layer (paper Sec. IV; dims not given in the paper are marked *):
   encoder  FC 72->216 along the pilot axis (per re/im), split into Q, K, V;
            2 heads = 2 DMRS symbols (36 pilots each); softmax(QK^T/sqrt(36)) V;
@@ -21,6 +25,10 @@ Layer by layer (paper Sec. IV; dims not given in the paper are marked *):
            14-symbol layout (the stand layout has 3 DMRS at 0/5/10 and 13 symbols).
   loss     Huber(delta=1); Adam lr 2e-3, halved every 50 epochs, 100 epochs,
            batch 128, L2 1e-7.
+
+Unlike the ce_zoo models, Channelformer has no residual connection to a linear
+interpolation: it maps the normalised LS window directly to the channel window,
+and its tensors keep real/imag in the last axis.
 """
 
 from __future__ import annotations
@@ -38,6 +46,36 @@ NUM_SYM = 14
 
 
 class Channelformer(nn.Module):
+    """Channelformer encoder-decoder on one 12-PRB window of one (rx antenna, layer) slice.
+
+    Shapes (Ntok = ``n_tok`` = D·36 pilots, H = ``n_heads`` = D, Fw = ``out_sc`` = 144
+    window subcarriers, T = ``out_sym``, C = ``n_dec``): the input is an image of Ntok
+    pilots x 2 (real, imag); attention treats every pilot as a token with the 2
+    features (re, im), and the fully connected layers act along the pilot axis.
+
+      fc_qkv     Linear(Ntok -> 3·Ntok) on the real row and on the imag row, split
+                 into Q, K, V                                         [B, 2, Ntok] each
+      heads      head h = the 36 pilots of DMRS symbol h, features (re, im)
+                                                                      [B, H, 36, 2]
+      attention  softmax(Q Kᵀ / √36) V, i.e. every pilot is a weighted sum of the
+                 pilots of the same DMRS symbol (scaled by √36 as in the paper,
+                 although each token has only 2 features)            [B, H, 36, 2]
+      fc_out     heads concatenated (DMRS-symbol major, as the input), Linear(Ntok ->
+                 Ntok) along the pilot axis, residual, LayerNorm over the whole image
+                                                                      [B, Ntok, 2]
+      pre-net    Conv2d 2x2 (1 -> n_enc), GELU(tanh), Conv2d 2x2 (n_enc -> 1) on the
+                 Ntok x 2 image, residual, LayerNorm                  [B, Ntok, 2]
+      entry      Conv2d 5x5 (1 -> C)                                  [B, C, Ntok, 2]
+      res        n_res blocks LN(d + conv5x5(ReLU(conv5x5(d))))       [B, C, Ntok, 2]
+      fc_up      Linear(Ntok -> T·Fw) along the pilot axis, per channel and re/im:
+                 the interpolation from pilots to the whole window    [B, C, 2, T·Fw]
+      out_conv   Conv2d 5x5 (C -> 1) on the (T·Fw) x 2 image; the kernel runs along
+                 the flattened symbol-major axis, so near a symbol border it also
+                 mixes the end of one symbol with the start of the next
+                                                                      [B, 1, T·Fw, 2]
+      output     reshaped                                             [B, T, Fw, 2]
+    """
+
     def __init__(self, n_tok: int = NUM_DMRS * WIN_BLOCKS, n_heads: int = NUM_DMRS,
                  n_enc: int = 5, n_dec: int = 12, n_res: int = 3, k_dec: int = 5,
                  out_sym: int = NUM_SYM, out_sc: int = WIN_BLOCKS * BLOCK_SC):
@@ -71,10 +109,11 @@ class Channelformer(nn.Module):
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         """x [B, n_tok, 2] (re/im, DMRS-symbol major) -> [B, out_sym, out_sc, 2]."""
         b = x.shape[0]
-        qkv = self.fc_qkv(x.transpose(1, 2))                      # [B, 2, 3T]
-        q, k, v = qkv.chunk(3, dim=-1)                            # [B, 2, T]
+        # Encoder: multi-head self-attention, one head per DMRS symbol.
+        qkv = self.fc_qkv(x.transpose(1, 2))                      # [B, 2, 3·Ntok]
+        q, k, v = qkv.chunk(3, dim=-1)                            # [B, 2, Ntok]
 
-        def heads(t):                                             # -> [B, H, T/H, 2]
+        def heads(t):                                             # -> [B, H, Ntok/H, 2]
             return t.reshape(b, 2, self.n_heads, self.d_k).permute(0, 2, 3, 1)
 
         q, k, v = heads(q), heads(k), heads(v)
@@ -82,19 +121,25 @@ class Channelformer(nn.Module):
         z = (att @ v).reshape(b, self.n_tok, 2)                   # concat heads on the pilot axis
         z = self.fc_out(z.transpose(1, 2)).transpose(1, 2)
         h = self.ln1(x + z)
+        # Pre-network: small 2x2 conv refinement of the attended pilots.
         p = self.pre2(self.act(self.pre1(h.unsqueeze(1)))).squeeze(1)
-        h = self.ln2(h + p)
+        h = self.ln2(h + p)                                       # [B, Ntok, 2]
         # decoder
-        d = self.entry(h.unsqueeze(1))                            # [B, C, T, 2]
+        d = self.entry(h.unsqueeze(1))                            # [B, C, Ntok, 2]
         for blk, ln in zip(self.res, self.res_ln):
             d = ln(d + blk(d))
-        u = self.fc_up(d.transpose(-1, -2))                       # [B, C, 2, S*F]
-        u = self.out_conv(u.transpose(-1, -2))                    # [B, 1, S*F, 2]
+        u = self.fc_up(d.transpose(-1, -2))                       # [B, C, 2, T·Fw]
+        u = self.out_conv(u.transpose(-1, -2))                    # [B, 1, T·Fw, 2]
         return u.reshape(b, self.out_sym, self.out_sc, 2)
 
 
 def window_starts(num_blocks: int) -> list[int]:
-    """Window start (in blocks) for every 4-PRB core chunk, clamped to the band."""
+    """Window start (in blocks) for every 4-PRB core chunk, clamped to the band.
+
+    Core chunk c covers blocks 12c .. 12c + 11; its window starts 12 blocks (4 PRB)
+    earlier, so the core sits in the middle of the 36-block window, clamped to
+    [0, M - 36] at the band edges. 68 PRB (M = 204): 17 windows.
+    """
     n_core = num_blocks // CORE_BLOCKS
     if n_core * CORE_BLOCKS != num_blocks or num_blocks < WIN_BLOCKS:
         raise ValueError("Channelformer needs a multiple of 4 PRB and at least 12 PRB")
@@ -103,7 +148,11 @@ def window_starts(num_blocks: int) -> list[int]:
 
 
 def to_tokens(win: torch.Tensor):
-    """Complex windows [N, Nd, 36] -> normalised real tokens [N, 72, 2] and the scale [N]."""
+    """Complex windows [N, Nd, 36] -> normalised real tokens [N, 72, 2] and the scale [N].
+
+    Flattened DMRS-symbol major (all 36 blocks of DMRS symbol 0, then symbol 1, ...),
+    divided by the window RMS sqrt(mean |h|²) (clamped at 1e-12); real/imag last.
+    """
     flat = win.reshape(win.shape[0], -1)
     scale = flat.abs().pow(2).mean(dim=1).sqrt().clamp(min=1e-12)
     flat = flat / scale[:, None]
@@ -112,7 +161,12 @@ def to_tokens(win: torch.Tensor):
 
 @torch.no_grad()
 def estimate_slices(net: Channelformer, blk: torch.Tensor, max_batch: int = 8192) -> torch.Tensor:
-    """LS blocks of N slices [N, Nd, M] (complex) -> channel [N, 14, 4M] (complex)."""
+    """LS blocks of N slices [N, Nd, M] (complex) -> channel [N, 14, 4M] (complex).
+
+    Every slice is cut into the C overlapping 36-block windows of ``window_starts``,
+    each window is normalised on its own and estimated, and the core 48 subcarriers
+    of window c fill subcarriers 48c .. 48c + 47 of the output.
+    """
     n, nd, m = blk.shape
     starts = window_starts(m)
     wins = torch.stack([blk[:, :, s: s + WIN_BLOCKS] for s in starts], dim=1)   # [N, C, Nd, 36]
@@ -122,7 +176,9 @@ def estimate_slices(net: Channelformer, blk: torch.Tensor, max_batch: int = 8192
         outs.append(net(tok[i: i + max_batch]))
     y = torch.cat(outs, 0)
     y = torch.complex(y[..., 0], y[..., 1]) * scale[:, None, None].to(y.dtype)
-    y = y.reshape(n, len(starts), y.shape[-2], y.shape[-1])
+    y = y.reshape(n, len(starts), y.shape[-2], y.shape[-1])              # [N, C, T, 144]
+    # Stitch: the core of window c starts `off` subcarriers into the window (48 in the
+    # interior, less at the clamped edge windows).
     core_sc = CORE_BLOCKS * BLOCK_SC
     out = torch.empty(n, y.shape[-2], m * BLOCK_SC, dtype=y.dtype, device=y.device)
     for c, s in enumerate(starts):

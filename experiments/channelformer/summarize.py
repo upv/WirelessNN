@@ -24,10 +24,13 @@ CHANNEL_ORDER = ("cdl-b", "cdl-c", "cdl-d", "umi", "uma")
 
 
 def fmt(v, nd=1):
+    """Number with ``nd`` decimals, or an en dash for None / non-finite."""
     return "–" if v is None or (isinstance(v, float) and not np.isfinite(v)) else f"{v:.{nd}f}"
 
 
 def main(root: Path):
+    """Write report.md (configuration, 10 % BLER working points, loss vs perfect CSI,
+    CE NMSE at 0/10/20 dB), bler_<mod>.png, nmse.png and summary.json into ``root``."""
     bler = {f.stem: json.loads(f.read_text()) for f in sorted((root / "bler").glob("*.json"))}
     nmse = {f.stem: json.loads(f.read_text()) for f in sorted((root / "nmse").glob("*.json"))}
     scen = sorted({(d["config"]["channel"], d["config"]["speed_kmh"]) for d in bler.values()},

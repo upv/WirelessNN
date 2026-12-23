@@ -21,6 +21,30 @@ Run with ``python -m nr_ul_sim.dataset --num-samples 200 --outdir dataset/run1``
      per receive antenna. Identical to version 1 for rank 1 with one interferer stream.
 
 ``channel_mode="ensemble"`` always uses the simulator's convention.
+
+Data flow of one scenario (``run_scenario``):
+
+1. ``sample_scenario`` draws the link parameters from ``np.random.default_rng([seed,
+   index])``, so a scenario depends only on its index (shards via ``start_index``
+   give the same scenarios as one long run).
+2. Per modulation a ``SimConfig`` is built; the first one freezes the channel
+   (``FrozenChannelSimulator.freeze``), the others reuse it, so every modulation
+   is labelled on the same channel.
+3. ``search_working_point`` runs, per detection key, the coarse-then-bisection
+   search of the SNR where the Monte-Carlo BER crosses ``target_ber``; every SNR
+   point is simulated once (``BerProbe`` cache) with its own random stream.
+4. ``channel_arrays`` stores the frozen channel decimated in time and frequency
+   (``H.npy``), the interference channel (``H_int.npy``), its normalised spatial
+   covariance (``R_iot.npy``) and scalar features (``channel_features``).
+
+``generate_dataset`` appends one JSON line per (scenario, modulation) to
+``meta.jsonl`` and the arrays to ``channels/<index>/``; ``pack_dataset`` stacks
+everything into ``dataset.npz`` + ``dataset.csv`` (read back by ``load_dataset``).
+
+Working-point label (status ``working_point_status``): ``ok`` with the SNR [dB];
+``below_range`` with ``snr_min`` when the BER is already <= target at ``snr_min``
+(left-censored, the true working point is lower); ``not_reached`` with ``None``
+(NaN in the npz) when BER > target up to ``snr_max`` (right-censored).
 """
 
 from __future__ import annotations
@@ -60,6 +84,8 @@ from .simulator import NRUplinkSimulator
 
 CHANNEL_CODE = {name: i for i, name in enumerate(CHANNELS)}
 MODULATION_CODE = {name: i for i, name in enumerate(MODULATIONS)}
+# Scalar channel features, in the column order of ``dataset.npz["features"]``;
+# definitions in ``channel_features`` and ``_ruu_features``.
 FEATURE_NAMES = (
     "gain_db",
     "h_rms",
@@ -86,6 +112,13 @@ DATASET_VERSIONS = (1, 2)
 
 @dataclass
 class DatasetConfig:
+    """Dataset run: scenario distribution, link setup, search and storage options.
+
+    ``iot_db_range`` is the IoT (total interference power per antenna relative to
+    N0) in dB; with probability ``p_no_iot`` a scenario has no interference.
+    ``num_freq_bins`` / ``num_symbol_bins`` set the decimated size of ``H.npy``.
+    """
+
     num_samples: int = 100
     start_index: int = 0
     outdir: Path = Path("dataset")
@@ -159,6 +192,7 @@ class DatasetConfig:
             raise ValueError("num_freq_bins cannot exceed the used subcarriers")
 
     def layer_combinations(self) -> list[tuple[int, int]]:
+        """Allowed (num_ue, rank) pairs: 1-4 UEs, rank 1-2, num_ue · rank <= max_total_layers (<= 8)."""
         limit = min(self.max_total_layers, 8)
         return [
             (int(ue), int(rank))
@@ -177,6 +211,12 @@ class FrozenChannelSimulator(NRUplinkSimulator):
     """Simulator that reuses a single channel realization in every slot.
 
     ``dataset_version`` 1 keeps the legacy power convention, see the module docstring.
+
+    The serving channel ``h [1, 1, RX, UE, A, T, Nfft]`` and the interferer
+    channel ``h_int [1, 1, RX, I, A, T, Nfft]`` are drawn once (batch 1) and
+    broadcast over the batch of every slot; data, interferer symbols and noise
+    are still drawn per slot. With the channel fixed, the Monte-Carlo BER
+    estimates the error rate of this one realisation.
     """
 
     def __init__(self, cfg: SimConfig, dataset_version: int = DATASET_VERSION):
@@ -188,6 +228,12 @@ class FrozenChannelSimulator(NRUplinkSimulator):
         self.h_int_frozen: torch.Tensor | None = None
 
     def freeze(self, h=None, h_int=None):
+        """Draw (or adopt the given) serving and interferer channels and keep them.
+
+        UMi/UMa need a new system-level topology (1 drop) before each draw;
+        CDL/TDL have none. Returns ``(h, h_int)``; ``h_int`` is None without
+        interferers.
+        """
         cfg = self.cfg
         system_level = cfg.channel in ("umi", "uma")
         if h is None:
@@ -202,9 +248,18 @@ class FrozenChannelSimulator(NRUplinkSimulator):
         return h, h_int
 
     def generate_slot(self, batch_size: int, snr_db: float, iot_db: float):
+        """One batch of slots on the frozen channel, same dict as ``NRUplinkSimulator``.
+
+        Returns ``b [B, UE, Nb]``, ``y [B, 1, RX, T, Nfft]``, ``h`` / ``h_int``
+        (frozen channels expanded to B; ``h_int`` None without interference),
+        ``no`` = N0 and ``iot_db``.
+        """
         if self.h_frozen is None:
             self.freeze()
         cfg = self.cfg
+        # Transmit grid x [B, UE, A, T, Nfft]. Version 1: the raw Sionna grid, unit
+        # power per layer. Version 2: scaled by layer_power_scale (1/√L per layer),
+        # unit total power per UE. N0 = 10^(-SNR_dB/10) per RX antenna and RE.
         legacy = self.dataset_version == 1
         x, b = self.transmitter(batch_size) if legacy else self.transmit(batch_size)
         no = snrdb_to_noise_var(snr_db)
@@ -212,11 +267,15 @@ class FrozenChannelSimulator(NRUplinkSimulator):
         h_s = self.h_frozen.expand(batch_size, *self.h_frozen.shape[1:])
         y_s = self.apply_channel(x, h_s)
 
+        # Unit-power interferer symbols through the frozen interferer channel.
         h_i = y_i = None
         if iot_db > 0.0 and self.h_int_frozen is not None:
             h_i = self.h_int_frozen.expand(batch_size, *self.h_int_frozen.shape[1:])
             y_i = self.apply_channel(self.interferer_grid(batch_size, x), h_i)
 
+        # y = y_s + √(INR · N0 / num_streams) · y_i + w. Version 2 divides by the
+        # interferer stream count (total interference INR · N0 per antenna);
+        # version 1 gives every interferer stream INR · N0.
         num_streams = 1 if legacy else cfg.num_interferer_streams
         return {
             "b": b,
@@ -229,7 +288,12 @@ class FrozenChannelSimulator(NRUplinkSimulator):
 
 
 class BerProbe:
-    """Cached Monte-Carlo BER of all receivers at a given SNR, for one IoT level."""
+    """Cached Monte-Carlo BER of all receivers at a given SNR, for one IoT level.
+
+    One call simulates every detection key at once (``measure_point``) and caches
+    the result under the SNR rounded to 1 mdB, so searches for several keys share
+    the simulated points.
+    """
 
     def __init__(self, sim: NRUplinkSimulator, iot_db: float):
         self.sim = sim
@@ -238,7 +302,10 @@ class BerProbe:
         self.stats: dict[float, dict[str, dict]] = {}
 
     def _seed_point(self, snr_db: float) -> None:
-        """Own random stream per SNR, so the search path cannot influence the BER."""
+        """Own random stream per SNR, so the search path cannot influence the BER.
+
+        seed = (cfg.seed · 1000003 + round(1000 · SNR_dB)) mod 2^31.
+        """
         seed = (self.sim.cfg.seed * 1_000_003 + int(round(snr_db * 1000))) % (2**31)
         sionna.phy.config.seed = seed
 
@@ -252,6 +319,7 @@ class BerProbe:
         return self.ber[key]
 
     def curve(self) -> dict[str, Any]:
+        """Every simulated point, sorted by SNR: ``snr_db`` and per key ``ber``, ``bler``."""
         snr = sorted(self.ber)
         names = [key for key, _, _ in detection_keys(
             self.sim.cfg.receivers, self.sim.cfg.channel_estimators
@@ -274,7 +342,24 @@ def search_working_point(
     refine_db: float,
     start_db: float | None = None,
 ) -> tuple[float | None, str]:
-    """Bracket the BER = target crossing on a coarse grid, then bisect it."""
+    """Bracket the BER = target crossing on a coarse grid, then bisect it.
+
+    1. Start at ``start_db`` (the previous working point as a hint, else
+       ``snr_min``) snapped to the grid ``snr_min + k · coarse_step``.
+    2. Walk the grid up while BER > target, or down while BER <= target, until
+       the BER crosses: bracket ``lo`` (BER > target) / ``hi`` (BER <= target).
+       Leaving the range censors the label: ``(None, "not_reached")`` above
+       ``snr_max``, ``(snr_min, "below_range")`` below ``snr_min``.
+    3. Bisect while ``hi - lo > refine_db``.
+    4. Interpolate log10(BER) linearly between ``lo`` and ``hi``
+       (``working_point_snr``); if ``hi`` had no bit error, return the midpoint.
+
+    The first crossing found from the start point is returned; for a
+    non-monotone BER curve it may depend on the hint.
+
+    Returns:
+        ``(working point [dB] or None, status)``.
+    """
     eps = 1e-9
 
     def ber(snr: float) -> float:
@@ -284,6 +369,7 @@ def search_working_point(
         steps = round((snr - snr_min) / coarse_step)
         return min(max(snr_min + steps * coarse_step, snr_min), snr_max)
 
+    # Coarse bracketing: invariant BER(lo) > target >= BER(hi).
     start = snap(snr_min if start_db is None else start_db)
     if ber(start) > target:
         lo = snr = start
@@ -306,6 +392,7 @@ def search_working_point(
         else:
             return float(snr_min), "below_range"
 
+    # Bisection keeps the invariant, down to a bracket of refine_db.
     while hi - lo > refine_db + eps:
         mid = 0.5 * (lo + hi)
         if ber(mid) <= target:
@@ -321,13 +408,21 @@ def search_working_point(
 
 
 def _bin_index(length: int, num_bins: int) -> np.ndarray:
+    """``num_bins`` evenly spaced indices into ``range(length)``, first and last included."""
     if num_bins >= length:
         return np.arange(length)
     return np.linspace(0, length - 1, num_bins).round().astype(int)
 
 
 def compact_channel(h: torch.Tensor, cfg: SimConfig, dcfg: DatasetConfig) -> np.ndarray:
-    """[1, 1, Rx, Tx, TxAnt, Sym, Sc] -> [Rx, streams, num_symbol_bins, num_freq_bins]."""
+    """[1, 1, Rx, Tx, TxAnt, Sym, Sc] -> [Rx, streams, num_symbol_bins, num_freq_bins].
+
+    Guard bands are removed (``Nfft`` -> ``F``), then the grid is decimated: the
+    stored "bins" are samples of the channel at evenly spaced OFDM symbols and
+    used subcarriers (``_bin_index``), not averages. ``streams = UE · A`` (TX
+    antennas, before any precoding). No normalisation; the channel models give
+    unit average energy per RE. complex64.
+    """
     h = strip_guard_subcarriers(h, cfg.guard_carriers)[0, 0]
     rx_ant, num_tx, tx_ant, num_sym, num_sc = h.shape
     idx_sym = torch.as_tensor(_bin_index(num_sym, dcfg.num_symbol_bins), device=h.device)
@@ -340,6 +435,11 @@ def compact_channel(h: torch.Tensor, cfg: SimConfig, dcfg: DatasetConfig) -> np.
 def channel_arrays(
     h: torch.Tensor, h_int: torch.Tensor | None, cfg: SimConfig, dcfg: DatasetConfig
 ) -> tuple[dict[str, np.ndarray], dict[str, float]]:
+    """Stored tensors ``h``, ``r_iot``, ``h_int`` (if any) and the scalar features.
+
+    The features are computed from the decimated ``h`` and the full-band
+    ``r_iot``.
+    """
     arrays = {"h": compact_channel(h, cfg, dcfg)}
     r_iot = interference_covariance(h_int)
     if r_iot is not None:
@@ -350,7 +450,12 @@ def channel_arrays(
 
 
 def interference_covariance(h_int: torch.Tensor | None) -> np.ndarray | None:
-    """Spatial covariance of the interferers, normalized to trace = num_rx_ant."""
+    """Spatial covariance of the interferers, normalized to trace = num_rx_ant.
+
+    R = mean over the T · Nfft REs (guard bins included) of Σ_streams h hᴴ,
+    slot 0, divided by its mean diagonal: ``[RX, RX]`` complex64. The shape of
+    the interference subspace, not its level (the level is ``iot_db``).
+    """
     if h_int is None:
         return None
     r = spatial_covariance_from_channel(h_int)[0]
@@ -379,7 +484,12 @@ def _effective_rank(values: np.ndarray) -> float:
 
 
 def _rms_delay_samples(h: np.ndarray) -> float:
-    """RMS delay (samples) from the IFFT of the stored frequency response."""
+    """RMS delay (samples) from the IFFT of the stored frequency response.
+
+    PDP = |IFFT_f h|² averaged over RX, streams and symbols, normalised to sum 1;
+    returns √(Σ p_τ (τ - τ̄)²) in taps of 1 / (Fs · Δf_stored). The IFFT is
+    circular, so energy at negative delays lands at the end of the axis.
+    """
     tap = np.fft.ifft(h, axis=-1)
     pdp = np.mean(np.abs(tap) ** 2, axis=(0, 1, 2))
     total = float(pdp.sum())
@@ -392,6 +502,13 @@ def _rms_delay_samples(h: np.ndarray) -> float:
 
 
 def _ruu_features(r_iot: np.ndarray | None) -> dict[str, float]:
+    """Eigen-spectrum features of the normalised interference covariance.
+
+    With eigenvalues λ_1 >= ... >= λ_RX (negatives clipped to 0):
+    ``ruu_rank`` count of λ >= 1e-2 λ_1, ``ruu_eff_rank`` (Σλ)² / Σλ²,
+    ``ruu_cond_db`` 10 log10(λ_1 / max(λ_RX, 1e-12)) (>= 0), ``ruu_dom_frac``
+    λ_1 / Σλ. All zero without interference.
+    """
     empty = {
         "ruu_rank": 0.0,
         "ruu_eff_rank": 0.0,
@@ -413,9 +530,29 @@ def _ruu_features(r_iot: np.ndarray | None) -> dict[str, float]:
 
 
 def channel_features(h: np.ndarray, r_iot: np.ndarray | None = None) -> dict[str, float]:
+    """Scalar descriptors of the stored channel ``h [RX, S, Ts, Fs]``.
+
+    ``S = UE · A`` streams, ``Ts``/``Fs`` the stored symbol/subcarrier samples.
+    Per stored RE, ``σ_i`` are the singular values of the ``[RX, S]`` matrix.
+
+    * ``gain_db`` 10 log10 mean |h|², ``h_rms`` √(mean |h|²).
+    * ``cond_db`` median 20 log10(σ_max / σ_min); ``h_rank`` median count of
+      σ >= 1e-2 σ_max; ``h_eff_rank`` mean (Σσ)² / Σσ² (on σ, not σ²).
+    * ``capacity_bpcu_0db`` mean Σ log2(1 + σ²) = log2 det(I + H Hᴴ), i.e. 0 dB
+      SNR with unit power per stream.
+    * ``freq_corr`` / ``time_corr`` |mean h[k] h*[k + 1]| / mean |h|² between
+      neighbouring *stored* samples (lag = decimation step), clipped to [0, 1].
+    * ``rms_delay_samp`` RMS delay of the power-delay profile, in IFFT taps of
+      the stored frequency samples (``_rms_delay_samples``).
+    * ``h_spatial_corr`` mean |R_rx| over all entries with the diagonal zeroed,
+      divided by the mean diagonal, with R_rx = h hᴴ averaged over streams and REs.
+    * ``stream_imbalance_db`` max / min stream power in dB.
+    * ``num_rx_ant``, ``num_streams`` and the ``ruu_*`` features of ``r_iot``.
+    """
     rx_ant, streams, _, num_sc = h.shape
     power = np.abs(h) ** 2
     gain = float(np.mean(power))
+    # One MIMO matrix per stored RE: mats [Ts, Fs, RX, S], sv [Ts, Fs, min(RX, S)].
     mats = np.transpose(h, (2, 3, 0, 1))
     sv = np.maximum(np.linalg.svd(mats, compute_uv=False), 1e-12)
     ranks = np.sum(sv >= RANK_REL_TOL * sv[..., :1], axis=-1)
@@ -427,6 +564,7 @@ def channel_features(h: np.ndarray, r_iot: np.ndarray | None = None) -> dict[str
         b = np.take(h, np.arange(1, h.shape[axis]), axis=axis)
         return float(np.clip(np.abs(np.mean(a * np.conj(b))) / gain, 0.0, 1.0))
 
+    # stream_pow [S]; rx_gram [RX, RX] = Σ over streams and REs of h hᴴ / (S · Ts · Fs).
     stream_pow = np.mean(power, axis=(0, 2, 3))
     rx_gram = np.tensordot(h, np.conj(h), axes=([1, 2, 3], [1, 2, 3])) / max(
         streams * h.shape[2] * num_sc, 1
@@ -464,6 +602,13 @@ def _scalar(value: Any) -> float:
 
 
 def sample_scenario(rng: np.random.Generator, dcfg: DatasetConfig) -> dict[str, Any]:
+    """Random link parameters of one scenario.
+
+    The sequence of draws defines the dataset: channel family, (num_ue, rank),
+    log-uniform delay spread (CDL/TDL only; UMi/UMa draw none and store None),
+    the no-interference coin, then IoT [dB] and the interferer count (only with
+    interference), RX antennas, speed.
+    """
     channel = str(rng.choice(dcfg.channels))
     combos = dcfg.layer_combinations()
     num_ue, rank = combos[int(rng.integers(len(combos)))]
@@ -492,6 +637,7 @@ def sample_scenario(rng: np.random.Generator, dcfg: DatasetConfig) -> dict[str, 
 
 def scenario_config(scenario: dict[str, Any], modulation: str, seed: int,
                     dcfg: DatasetConfig) -> SimConfig:
+    """``SimConfig`` of one (scenario, modulation); the SNR list is a placeholder (the search sets it)."""
     return SimConfig(
         channel=scenario["channel"],
         delay_spread_ns=scenario["delay_spread_ns"],
@@ -520,7 +666,12 @@ def scenario_config(scenario: dict[str, Any], modulation: str, seed: int,
 def run_scenario(
     dcfg: DatasetConfig, index: int, hints: dict[str, float] | None = None
 ) -> tuple[list[dict[str, Any]], dict[str, np.ndarray]]:
-    """One random scenario: freeze a channel, label it for every modulation."""
+    """One random scenario: freeze a channel, label it for every modulation.
+
+    ``hints`` maps a modulation to the last working point found; it seeds the
+    search start of the next key and of the next scenario (the caller shares one
+    dict across scenarios). Returns one record per modulation and the arrays.
+    """
     rng = np.random.default_rng([dcfg.seed, index])
     scenario = sample_scenario(rng, dcfg)
     seed = int(rng.integers(1, 2**31 - 1))
@@ -534,6 +685,9 @@ def run_scenario(
     for modulation in dcfg.modulations:
         t0 = time.time()
         cfg = scenario_config(scenario, modulation, seed, dcfg)
+        # Frozen: the first modulation draws the channel, the others adopt it.
+        # Ensemble: every slot draws a new channel; one slot at 0 dB is drawn only
+        # to have a representative channel to store.
         if dcfg.channel_mode == "frozen":
             sim = FrozenChannelSimulator(cfg, dcfg.dataset_version)
             h_frozen, h_int_frozen = sim.freeze(h_frozen, h_int_frozen)
@@ -548,6 +702,8 @@ def run_scenario(
         if not arrays:
             arrays, features = channel_arrays(h_frozen, h_int_frozen, cfg, dcfg)
 
+        # Working point of every detection key, sharing the probe's simulated points;
+        # each key starts from the previous key's result.
         probe = BerProbe(sim, scenario["iot_db"])
         working_point: dict[str, float | None] = {}
         status: dict[str, str] = {}
@@ -661,6 +817,7 @@ def save_channel_arrays(
 
 
 def load_channel_arrays(outdir: Path, record: dict[str, Any]) -> dict[str, np.ndarray]:
+    """Arrays referenced by the ``*_file`` fields of a record, keyed ``h``, ``h_int``, ``r_iot``."""
     arrays: dict[str, np.ndarray] = {}
     for key, field in PATH_FIELDS.items():
         rel = record.get(field)
@@ -703,6 +860,12 @@ def _existing_scenarios(meta_path: Path) -> set[int]:
 
 
 def generate_dataset(dcfg: DatasetConfig, verbose: bool = True) -> Path:
+    """Run the scenarios ``start_index .. start_index + num_samples - 1`` and pack.
+
+    With ``resume`` the scenarios already in ``meta.jsonl`` are skipped (only
+    for the same ``dataset_version``). Each finished scenario is appended at
+    once, so an interrupted run loses at most one scenario.
+    """
     outdir = dcfg.outdir
     (outdir / "channels").mkdir(parents=True, exist_ok=True)
     meta_path = outdir / "meta.jsonl"
@@ -752,7 +915,14 @@ def generate_dataset(dcfg: DatasetConfig, verbose: bool = True) -> Path:
 
 
 def pack_dataset(outdir: Path, verbose: bool = True) -> Path:
-    """Stack the per-scenario tensors into one padded npz plus a flat CSV."""
+    """Stack the per-scenario tensors into one padded npz plus a flat CSV.
+
+    One row per (scenario, modulation) record, so the channel of a scenario is
+    repeated for each modulation. ``H``, ``H_int``, ``R_iot`` are zero-padded to
+    the largest shape in the run (e.g. ``H [N, RX_max, S_max, Ts, Fs]``);
+    ``wp_<key>`` is NaN for a ``None`` working point, ``delay_spread_ns`` NaN
+    for UMi/UMa.
+    """
     outdir = Path(outdir)
     meta_path = outdir / "meta.jsonl"
     records = [json.loads(line) for line in meta_path.read_text().splitlines() if line.strip()]
@@ -887,6 +1057,7 @@ def _pair(text: str) -> tuple[float, float]:
 
 
 def build_parser() -> argparse.ArgumentParser:
+    """CLI flags mirroring ``DatasetConfig``; the defaults are taken from it."""
     d = DatasetConfig()
     p = argparse.ArgumentParser(description="Channel -> working-point dataset (Sionna NR PUSCH)")
     p.add_argument("--num-samples", type=int, default=d.num_samples)

@@ -3,6 +3,15 @@
 Parses the options into a :class:`~nr_ul_sim.parameters.SimConfig`, runs the
 sweep and saves the campaign JSON and figures. ``--help`` lists every option,
 ``--list`` everything that can be simulated.
+
+Flow of :func:`main`: argv -> :func:`join_signed_values` -> argparse
+(:func:`build_parser`) -> :func:`config_from_args` (names canonicalised,
+plugins loaded, ``--quick`` overrides) -> ``NRUplinkSimulator(cfg).run()``
+(for every IoT, an SNR sweep of the full chain TX -> channel -> interference
++ noise -> CE -> detection -> LDPC for every receiver / estimator) ->
+:func:`save_campaign`. SNR is per RX antenna and RE, N0 = 10^(-SNR_dB/10);
+IoT is the total other-cell interference power per antenna relative to N0,
+0 meaning no interference.
 """
 
 from __future__ import annotations
@@ -199,6 +208,13 @@ def describe_options() -> str:
 
 
 def config_from_args(args: argparse.Namespace) -> SimConfig:
+    """SimConfig from parsed options; exits on unknown receivers or estimators.
+
+    Estimator plugins are loaded before the estimator names are checked.
+    ``--quick`` then overrides the sweep (SNR -10/0/10 dB, IoT 0, one slot
+    per iteration, at most two iterations) and, unless ``--num-prb`` is
+    given, the allocation (8 PRB, 12 with plugins).
+    """
     receivers = tuple(
         canonicalize_receiver_name(r) for r in args.receivers.split(",") if r.strip()
     )
@@ -283,6 +299,7 @@ def save_campaign(campaign: dict, outdir: Path) -> tuple[Path, list[Path]]:
 
 
 def main(argv: list[str] | None = None) -> int:
+    """Entry point of ``python -m nr_ul_sim``; returns the process exit code."""
     argv = list(sys.argv[1:] if argv is None else argv)
     args = build_parser().parse_args(join_signed_values(argv))
     if args.list:

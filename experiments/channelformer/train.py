@@ -2,6 +2,14 @@
 batch 128, L2 1e-7, Huber delta 1) on gen_data.py output.
 
     PYTHONPATH=.:experiments/channelformer python experiments/channelformer/train.py --data data/cf_4x2 --out runs/cf_4x2
+
+Training samples are random 12-PRB windows (36 blocks, any block offset in the band)
+of the per-(rx antenna, layer) slices, --windows-per-slice per slice and epoch; input
+and target are divided by the window's LS RMS (``to_tokens``). Huber loss (delta 1) on
+the normalised real/imag window; Adam with L2 weight decay; StepLR halves the learning
+rate every --drop-every epochs. Validation runs the full-band window assembly
+(``estimate_slices``); the best epoch is saved to <out>/channelformer.pt with the
+per-SNR MSE table used as error variance by ``plugin.py``.
 """
 
 from __future__ import annotations
@@ -19,6 +27,7 @@ from model import BLOCK_SC, WIN_BLOCKS, Channelformer, estimate_slices, to_token
 
 
 def load(data: Path, name: str):
+    """One gen_data.py split: blocks [N, D, M] complex, target [N, T, F, 2] float16, SNR [N]."""
     blk = torch.from_numpy(np.load(data / f"{name}_blk.npy"))
     tgt = torch.from_numpy(np.load(data / f"{name}_tgt.npy", mmap_mode="r")[:])
     snr = np.load(data / f"{name}_snr.npy")
@@ -26,6 +35,11 @@ def load(data: Path, name: str):
 
 
 def batch(blk, tgt, idx, dev, rng):
+    """Random 36-block window per slice: tokens [n, D·36, 2] and target [n, T, 144, 2] / scale.
+
+    Window j starts at block s_j (uniform per sample); its target is subcarriers
+    4·s_j .. 4·s_j + 143 of the true channel.
+    """
     m = blk.shape[-1]
     starts = torch.as_tensor(rng.integers(0, m - WIN_BLOCKS + 1, len(idx)))
     ar = torch.arange(WIN_BLOCKS)
@@ -33,7 +47,7 @@ def batch(blk, tgt, idx, dev, rng):
     gi = (starts[:, None] + ar).unsqueeze(1).expand(-1, b.shape[1], -1)
     win = torch.gather(b, 2, gi)
     sc = (starts[:, None] * BLOCK_SC + torch.arange(WIN_BLOCKS * BLOCK_SC))
-    t = tgt[idx].float()                                            # [n, 14, N, 2]
+    t = tgt[idx].float()                                            # [n, T, F, 2]
     t = torch.gather(t, 2, sc[:, None, :, None].expand(-1, t.shape[1], -1, 2))
     tok, scale = to_tokens(win)
     return tok.to(dev), (t / scale[:, None, None, None]).to(dev)
@@ -61,6 +75,7 @@ def evaluate(net, blk, tgt, snr, dev, bins):
 
 
 def fill_nan(x, y):
+    """Fill NaN entries of y (empty SNR bins) by linear interpolation of log(y) over x."""
     y = np.asarray(y, dtype=float)
     ok = np.isfinite(y)
     return np.exp(np.interp(x, x[ok], np.log(y[ok]))).tolist() if ok.any() else y.tolist()

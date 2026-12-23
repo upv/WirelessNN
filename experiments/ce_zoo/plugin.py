@@ -9,6 +9,13 @@ the configuration and the error-variance table.
 
 Weights: <dir>/<name>.pt with <dir> = $CE_ZOO_WEIGHTS, else weights/ next to this file.
 A checkpoint written by train.py (runs/<name>/model.pt) works as well.
+
+Data flow in the simulator: ``BlockEstimator.blocks`` (LS on the DMRS REs, OCC
+despreading) gives h_blk [B, 1, RX, UE, L, D, M]; ``ZooEstimator.process`` flattens it
+to N = B·RX·UE·L slices, runs ``models.estimate_slices`` and reshapes back to
+h_hat [B, 1, RX, UE, L, T, F]. The error variance handed to the detector comes from a
+per-SNR table measured on validation data (``ErrVarTable``), looked up with the SNR
+inferred from the LS block variance.
 """
 
 from __future__ import annotations
@@ -38,6 +45,7 @@ NAMES = {
 
 
 def checkpoint_path(name: str) -> Path:
+    """Checkpoint of model ``name``: WEIGHTS/<name>.pt, else WEIGHTS/<name>/model.pt."""
     for p in (WEIGHTS / f"{name}.pt", WEIGHTS / name / "model.pt"):
         if p.exists():
             return p
@@ -45,6 +53,12 @@ def checkpoint_path(name: str) -> Path:
 
 
 class ZooEstimator(BlockEstimator):
+    """One ce_zoo model applied to every (rx antenna, UE, layer) slice of the slot.
+
+    The checkpoint's DMRS symbols must match the simulator's grid (the model's time
+    interpolation is built for them).
+    """
+
     def __init__(self, *args, name: str, **kwargs):
         super().__init__(*args, **kwargs)
         state = torch.load(checkpoint_path(name), map_location="cpu", weights_only=False)
@@ -56,10 +70,13 @@ class ZooEstimator(BlockEstimator):
 
     @torch.no_grad()
     def process(self, h_blk, var):
+        """h_blk [B, 1, RX, UE, L, D, M], var [B] -> h_hat [B, 1, RX, UE, L, T, F] and its error variance."""
         net = self.net.to(h_blk.device)
         shape = h_blk.shape                                   # [B,1,Rx,Tx,S,Nd,M]
         out = estimate_slices(net, h_blk.reshape(-1, shape[-2], shape[-1]))
         h_hat = out.reshape(*shape[:-2], out.shape[-2], out.shape[-1]).to(h_blk.dtype)
+        # One error variance per slot from the validation table at the slot's SNR
+        # (SNR = -10·log10(4·var), var = despread LS variance N0/4), same on every RE.
         err = self.err_table(self.snr_db_from_block_var(var)).reshape(-1, 1, 1, 1, 1, 1, 1)
         return h_hat, torch.broadcast_to(err, h_hat.shape).contiguous()
 

@@ -6,6 +6,24 @@
 Labels are working points per estimator (wp_perfect, wp_ls_nn, ...). The CE loss
 of an estimator is its working point minus the perfect-CSI working point on the
 same frozen channel and modulation. Writes ce_analysis.txt and ce_analysis.png.
+
+A working point is the per-antenna SNR [dB] where the coded BER of the IRC
+receiver reaches 1e-2; it is NaN when it was not reached below ``snr_max``.
+Records whose loss is NaN (either working point missing) are left out of every
+loss statistic; the "reached" column and the "not reached" table show how many.
+
+Sections of the report: loss summary per estimator (share reached, median,
+mean, p90 and median per modulation), not-reached counts, median loss per
+IoT / layer / speed bin and channel family, a per-record ranking, Spearman rank
+correlations of every scalar column with the perfect-CSI WP and with each
+loss, and a ridge regression that predicts the loss from those columns.
+Scalar columns are the stored channel features (``nr_ul_sim.dataset.channel_features``
+on the frozen channel h [RX, streams, T, F], e.g. ``gain_db`` = 10·log10 E|h|²,
+``cond_db`` = median 20·log10(σ_max / σ_min) of the per-RE channel matrix,
+``capacity_bpcu_0db`` = mean Σ log2(1 + σ²), ``freq_corr`` / ``time_corr`` =
+lag-1 correlation over subcarriers / symbols, ``rms_delay_samp`` = RMS delay
+of the IDFT power profile in samples, ``ruu_*`` = eigen-structure of the
+interference covariance) plus the scenario parameters in ``SCENARIO_COLUMNS``.
 """
 
 from __future__ import annotations
@@ -31,14 +49,17 @@ SCENARIO_COLUMNS = (
 
 
 def estimators(d) -> list[str]:
+    """Label names of the dataset (here: channel estimators of the fixed IRC receiver)."""
     return [str(r) for r in d["receivers"]]
 
 
 def ce_loss(d, name: str) -> np.ndarray:
+    """CE loss WP(name) - WP(perfect) [dB] per record; NaN if either is not reached."""
     return d[f"wp_{name}"] - d[f"wp_{REFERENCE}"]
 
 
 def columns(d) -> dict[str, np.ndarray]:
+    """Scalar columns per record: stored features plus scenario parameters, constants dropped."""
     out = {str(n): d["features"][:, i].astype(float) for i, n in enumerate(d["feature_names"])}
     for name in SCENARIO_COLUMNS:
         out[name] = np.asarray(d[name], dtype=float)
@@ -46,6 +67,11 @@ def columns(d) -> dict[str, np.ndarray]:
 
 
 def spearman(x: np.ndarray, y: np.ndarray) -> float:
+    """Spearman ρ: Pearson correlation of the ranks over the finite pairs (NaN below 5).
+
+    Ranks come from a double argsort, so ties get distinct consecutive ranks
+    instead of their average rank.
+    """
     m = np.isfinite(x) & np.isfinite(y)
     if m.sum() < 5:
         return np.nan
@@ -55,6 +81,7 @@ def spearman(x: np.ndarray, y: np.ndarray) -> float:
 
 
 def summary_table(d, ests: list[str]) -> list[str]:
+    """Per estimator: share of WPs reached, median / mean / p90 of the loss, median per modulation."""
     mods = [str(m) for m in d["modulation_names"]]
     lines = [f"{'estimator':16s} {'reached':>8s} {'median':>7s} {'mean':>6s} {'p90':>6s}  "
              + "  ".join(f"{m:>6s}" for m in mods)]
@@ -74,6 +101,7 @@ def summary_table(d, ests: list[str]) -> list[str]:
 
 
 def unreached_table(d, ests: list[str]) -> list[str]:
+    """Not-reached / total records per label (perfect CSI first) and modulation."""
     mods = [str(m) for m in d["modulation_names"]]
     lines = [f"{'estimator':16s} " + "  ".join(f"{m:>6s}" for m in mods)]
     for name in [REFERENCE] + ests:
@@ -87,6 +115,7 @@ def unreached_table(d, ests: list[str]) -> list[str]:
 
 
 def grouped(d, ests: list[str], key: str, bins) -> list[str]:
+    """Median loss per bin ``lo <= d[key] < hi``; ``n`` counts all records in the bin."""
     values = np.asarray(d[key], dtype=float)
     lines = [f"{key:18s} " + " ".join(f"{e[:10]:>10s}" for e in ests) + "      n"]
     for lo, hi, label in bins:
@@ -101,6 +130,7 @@ def grouped(d, ests: list[str], key: str, bins) -> list[str]:
 
 
 def by_channel(d, ests: list[str]) -> list[str]:
+    """Median loss per channel family."""
     lines = [f"{'channel':18s} " + " ".join(f"{e[:10]:>10s}" for e in ests) + "      n"]
     for code, chan in enumerate(str(c) for c in d["channel_names"]):
         m = d["channel_code"] == code
@@ -114,6 +144,13 @@ def by_channel(d, ests: list[str]) -> list[str]:
 
 
 def ranking(d, ests: list[str]) -> list[str]:
+    """Share of records where each estimator has the lowest WP, and an ordering check.
+
+    A missing WP counts as +inf; records where no estimator reached the target
+    are dropped. The ordering check asks whether WP never rises by more than
+    0.5 dB from one estimator to the next in the given order; with a missing
+    WP (+inf) a step into it fails, a step out of it passes.
+    """
     wp = np.column_stack([d[f"wp_{e}"] for e in ests])
     wp = np.where(np.isfinite(wp), wp, np.inf)
     valid = np.isfinite(wp).any(axis=1)
@@ -128,6 +165,11 @@ def ranking(d, ests: list[str]) -> list[str]:
 
 
 def feature_correlations(d, ests: list[str], top: int = 10) -> tuple[list[str], dict]:
+    """Spearman ρ of every column with each loss and with the perfect-CSI WP.
+
+    Returns the ``top`` rows sorted by |ρ| with the ``ls_lin`` loss (or the first
+    estimator) and the full table ``{label: {column: ρ}}``.
+    """
     cols = columns(d)
     table = {name: {c: spearman(v, ce_loss(d, name)) for c, v in cols.items()} for name in ests}
     table["wp_perfect"] = {c: spearman(v, d[f"wp_{REFERENCE}"]) for c, v in cols.items()}
@@ -141,7 +183,20 @@ def feature_correlations(d, ests: list[str], top: int = 10) -> tuple[list[str], 
 
 
 def ridge_on_loss(d, name: str, alpha: float = 3.0, seed: int = 0) -> dict:
-    """Can channel features predict the CE loss? Split by channel id."""
+    """Can channel features predict the CE loss? Split by channel id.
+
+    Design matrix X: every scalar column except the bits per symbol, plus a
+    one-hot modulation indicator; NaN entries are replaced by the column
+    median. Records with a NaN loss are dropped. A random 20 % of the
+    scenario ids (not records) form the test set, so the same channel never
+    appears in both sets. Features are standardised with the training mean /
+    std, a constant column is appended and w = (XᵀX + αI)⁻¹ Xᵀy is solved on
+    the training set (the intercept is penalised too).
+
+    Returns ``rmse`` on the test set, ``std`` = RMSE of predicting the training
+    mean, ``r2`` = 1 - MSE / that variance, and the six largest |weights| of
+    the standardised features in ``top``.
+    """
     cols = columns(d)
     keys = [k for k in cols if k not in ("num_bits_per_symbol",)]
     x = np.column_stack([cols[k] for k in keys] + [
@@ -173,6 +228,8 @@ def ridge_on_loss(d, name: str, alpha: float = 3.0, seed: int = 0) -> dict:
 
 
 def figure(d, ests: list[str], corr: dict, path: Path) -> None:
+    """Six panels: loss per modulation, loss distribution, loss vs perfect WP / layers,
+    Spearman heat map of the 12 strongest columns, loss vs RMS delay."""
     mods = [str(m) for m in d["modulation_names"]]
     fig, axes = plt.subplots(2, 3, figsize=(18, 10))
 
@@ -270,6 +327,7 @@ def figure(d, ests: list[str], corr: dict, path: Path) -> None:
 
 
 def main(argv: list[str]) -> int:
+    """Print the study, write ``ce_analysis.txt`` and ``ce_analysis.png`` into the dataset directory."""
     outdir = Path(argv[1] if len(argv) > 1 else "dataset/irc_ce100")
     d = load_dataset(outdir)
     ests = [e for e in estimators(d) if e != REFERENCE]

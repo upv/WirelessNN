@@ -6,6 +6,29 @@
 The working point *is* an SNR (the SNR where BER crosses target_ber), so it is
 the target, never an input. Scoring is 5-fold grouped by channel: the three
 modulation rows of one channel realisation never straddle a fold boundary.
+
+Data: one row per (scenario, modulation) record of a dataset made by
+nr_ul_sim.dataset (see examples/05_working_point_dataset.py); targets are the
+columns wp_<estimator> [dB], NaN when the working point was not reached below
+snr_max (those rows are dropped per target).
+
+Two feature sets (build_features):
+    scenario     configuration knobs known before transmission (IoT, IoT², speed,
+                 delay spread, UE / layer / antenna / interferer counts, bits per
+                 symbol, code rate, TB size) and one-hot channel family and modulation
+    scenario+H   adds the scalar summaries of the stored channel tensor H and of the
+                 interference covariance R_iot (gain, condition number, rank,
+                 capacity at 0 dB, frequency / time correlation, RMS delay, ...)
+
+Validation: GroupKFold with scenario_id as the group. Every record gets an
+out-of-fold (OOF) prediction from the one model that did not see its channel, and
+the metrics compare OOF predictions with the truth: RMSE, MAE, R² = 1 − MSE / Var(y),
+bias = mean(pred − y), p90 of |pred − y| and the share within 1 and 2 dB.
+
+Stages (main): every model of make_models on both feature sets for wp_perfect and
+wp_lmmse_ce, a mean-prediction baseline, the best model (lowest OOF RMSE on
+wp_lmmse_ce with scenario+H) on every estimator, its residuals by modulation /
+channel / IoT, and permutation importance on one held-out fold.
 """
 
 from __future__ import annotations
@@ -62,13 +85,18 @@ SCENARIO_KEYS = (
 # scenario knob exactly; dropping them keeps the two feature sets disjoint.
 DROP_FEATURE_COLS = ("num_rx_ant",)
 
+# Ridge penalties searched by RidgeCV, number of grouped folds, model seed.
 ALPHA_GRID = (1e-3, 1e-2, 0.1, 1.0, 10.0, 100.0, 1000.0)
 N_SPLITS = 5
 SEED = 0
 
 
 def build_features(data: dict[str, np.ndarray]) -> tuple[np.ndarray, list[str], np.ndarray]:
-    """Return (X, names, n_scenario_cols) with scenario columns first."""
+    """Return (X, names, n_scenario_cols) with scenario columns first.
+
+    X [records, features] float64; X[:, :n_scenario_cols] is the "scenario" set and
+    the whole X the "scenario+H" set.
+    """
     cols: list[np.ndarray] = []
     names: list[str] = []
 
@@ -81,6 +109,7 @@ def build_features(data: dict[str, np.ndarray]) -> tuple[np.ndarray, list[str], 
         cols.append(v)
         names.append(key)
 
+    # IoT² gives the linear models a curvature term in IoT [dB].
     cols.append(np.asarray(data["iot_db"], dtype=float) ** 2)
     names.append("iot_db^2")
 
@@ -104,6 +133,9 @@ def build_features(data: dict[str, np.ndarray]) -> tuple[np.ndarray, list[str], 
 
 
 def make_models() -> dict[str, object]:
+    """Fresh, unfitted regressors by name: linear (ridge, quadratic ridge), k-NN,
+    tree ensembles, gradient boosting and an MLP. Scale-sensitive models get a
+    StandardScaler fitted inside each fold."""
     return {
         "ridge": make_pipeline(StandardScaler(), RidgeCV(alphas=ALPHA_GRID)),
         "ridge_poly2": make_pipeline(
@@ -141,6 +173,8 @@ def make_models() -> dict[str, object]:
 
 
 def metrics(y: np.ndarray, pred: np.ndarray) -> dict[str, float]:
+    """Regression scores in dB: RMSE, MAE, R² = 1 − MSE / Var(y), bias, p90 |e|,
+    share of records within 1 and 2 dB (e = pred − y)."""
     resid = pred - y
     var = float(np.mean((y - y.mean()) ** 2))
     return {
@@ -156,7 +190,12 @@ def metrics(y: np.ndarray, pred: np.ndarray) -> dict[str, float]:
 
 
 def oof_predict(model, x: np.ndarray, y: np.ndarray, groups: np.ndarray) -> tuple[np.ndarray, float]:
-    """Out-of-fold predictions, folds grouped by channel realisation."""
+    """Out-of-fold predictions, folds grouped by channel realisation.
+
+    For each of the N_SPLITS folds a clone of ``model`` is fitted on the other
+    folds and predicts this one, so every record is predicted by a model that has
+    not seen its channel. Returns (pred like y, total fit + predict seconds).
+    """
     pred = np.full(y.shape, np.nan)
     cv = GroupKFold(n_splits=N_SPLITS)
     t0 = time.perf_counter()
@@ -290,6 +329,8 @@ def main(argv: list[str]) -> int:
             log.append(f"{label:18s} {m.sum():6d} {np.sqrt(np.mean(resid[m]**2)):6.2f} {resid[m].mean():6.2f}")
 
     # --- permutation importance on one held-out fold ------------------------- #
+    # Fit on the first fold's training part; on its held-out part, shuffle one
+    # column at a time and record how much the RMSE grows.
     cv = GroupKFold(n_splits=N_SPLITS)
     tr, te = next(cv.split(x_all[keep], y, groups[keep]))
     imp_model = clone(make_models()[best_model_name])
@@ -323,6 +364,9 @@ def main(argv: list[str]) -> int:
 
 def figure(out, results, per_estimator, names, imp, order, y, pred, resid,
            data, keep, mod_names, chan_names, best, sweep_targets, model_names) -> None:
+    """Six panels: OOF RMSE per model and feature set, R² on both targets,
+    permutation importance, prediction vs truth, residual vs IoT, residual by
+    channel x modulation (the last three for the best model on wp_lmmse_ce)."""
     fig, axes = plt.subplots(2, 3, figsize=(19, 11))
 
     ax = axes[0, 0]
@@ -405,6 +449,7 @@ def figure(out, results, per_estimator, names, imp, order, y, pred, resid,
 
 
 def results_rmse(y: np.ndarray, pred: np.ndarray) -> tuple[float, float]:
+    """(RMSE, R²) of ``pred`` against ``y``, as in metrics()."""
     resid = pred - y
     var = float(np.mean((y - y.mean()) ** 2))
     return float(np.sqrt(np.mean(resid**2))), float(1.0 - np.mean(resid**2) / var)

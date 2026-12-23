@@ -17,6 +17,25 @@ import torch
 import sionna.phy
 from nr_ul_sim import NRUplinkSimulator, SimConfig
 
+# The module docstring doubles as the --help text, so the details live here.
+#
+# Receivers compared at the IRC stage (CE -> detection) of the uplink chain:
+# - lmmse: interference treated as white noise, covariance N0 I;
+# - irc: covariance N0 I + R_iot with the true wideband interference
+#   covariance (simulator-only information);
+# - irc_real: covariance measured from the received signal only (DMRS residual
+#   y - Ĥp of a soft-window estimate, per 2-PRB band with OAS shrinkage),
+#   no true channels and no IoT value.
+# The soft-window estimator runs in both noise-floor modes: "thermal" (old:
+# Wiener threshold from N0) and "outside" (new: floor estimated from the
+# delay taps outside the window, which also sees the interference floor
+# N0·(1 + INR)).
+#
+# Paired seeds: the seed is reset before every (IoT, SNR) point to
+# 121 + 100·IoT + SNR (unique for |SNR| < 50), identical for both noise
+# modes and for every estimator, so differences between curves come from
+# the receivers and not from different channel draws. Results are raw error
+# counts (ErrorStats.as_dict) per receiver in benchmark.json.
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--outdir", default="results/irc_real_comparison")
 args = parser.parse_args()
@@ -52,7 +71,11 @@ path.mkdir(parents=True,exist_ok=True)
 print('Saved',path/'benchmark.json',flush=True)
 
 
-# Render the saved paired comparison.
+# Render the saved paired comparison: decoded BER versus per-antenna SNR, one
+# panel per (channel, IoT). A point without errors is drawn at 0.5 / num_bits
+# (half an error) with an open triangle, so it stays on the log axis; this is
+# a display convention, not a confidence bound. The dotted line is the
+# BER = 1e-2 working-point target.
 import json
 from pathlib import Path
 import numpy as np

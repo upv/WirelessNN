@@ -1,12 +1,18 @@
-"""Generate full-slot samples including QAM targets and coded bits for BCE."""
+"""Generate full-slot samples including QAM targets and coded bits for BCE.
+
+Replays every (channel, modulation) of the channel bank at each SNR and
+stores BATCH_SIZE slots per record: received grid, transmitted symbols and
+bits, true effective channel and LS pilot blocks
+(denoiserx_lab.workflow.generate_dataset).
+"""
 from pathlib import Path
 BASE = Path(__file__).resolve().parent
-DEVICE = "cuda"
-CONFIG = BASE / "configs/denoiserx_lab.json"
+DEVICE = "cuda"  # cuda or cpu
+CONFIG = BASE / "configs/denoiserx_lab.json"  # Same configuration as the channel bank.
 CHANNELS = BASE / "runs/channel_bank"
 OUTPUT = BASE / "runs/denoiserx_dataset"
-SNRS_DB = [-5., 0., 5., 10., 20.]
-BATCH_SIZE = 2
+SNRS_DB = [-5., 0., 5., 10., 20.]  # One record per SNR; N0 = 10^(-SNR/10) per RX antenna and RE.
+BATCH_SIZE = 2  # Slots per record.
 
 EXISTING_OUTPUT = "archive"  # error, archive; channel banks also support reuse.
 

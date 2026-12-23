@@ -1,4 +1,16 @@
-"""Self-contained browser report and static figures for the DMRS laboratory."""
+"""Self-contained browser report and static figures for the DMRS laboratory.
+
+Last stage of :mod:`nr_ul_sim.dmrs_lab`: it consumes the manifest (cases and
+metrics rows) and the per-point browser views written by
+:func:`nr_ul_sim.dmrs_lab.run_case` and produces
+
+* ``summary.png``: BLER with its 95 % Wilson interval, data-RE NMSE and
+  goodput (useful TB bits per slot) versus per-RE SNR, one curve per
+  (case, method);
+* ``index.html``: one offline file with the data embedded as JSON. It draws
+  the resource grid, |H|, |Ĥ|, |Ĥ − H| for the first slot and RX antenna 0,
+  time / frequency cuts of Re(H) and the metrics table.
+"""
 from __future__ import annotations
 
 import json
@@ -7,6 +19,14 @@ import numpy as np
 
 
 def write_report(outdir, manifest, views):
+    """Write ``summary.png`` and ``index.html`` into ``outdir``.
+
+    Args:
+        outdir: existing output directory (``pathlib.Path``).
+        manifest: dict with ``cases`` (per-case metadata) and ``rows`` (metrics).
+        views: per (case, SNR) dicts with complex [T, F] slices packed as
+            ``{"real", "imag"}`` lists, see :func:`nr_ul_sim.dmrs_lab.run_case`.
+    """
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
@@ -20,6 +40,9 @@ def write_report(outdir, manifest, views):
                         key=lambda r: r["snr_db"])
             x = [r["snr_db"] for r in rr]
             label = f"{case['case']} {method} ({cfg['speed_kmh']:g} km/h, add={cfg['dmrs_additional_position']})"
+            # Asymmetric error bars from the Wilson bounds; NMSE values that
+            # are missing (no data RE) or zero (perfect CSI) are not drawn on
+            # the log axis.
             y = np.array([r["bler"] for r in rr])
             axes[0].errorbar(x, y, yerr=[np.maximum(0, y-[r["bler_ci_low"] for r in rr]),
                                        np.maximum(0, [r["bler_ci_high"] for r in rr]-y)],
@@ -36,11 +59,16 @@ def write_report(outdir, manifest, views):
     fig.tight_layout()
     fig.savefig(outdir / "summary.png", bbox_inches="tight", dpi=140)
     plt.close(fig)
+    # Data is embedded in a <script type="application/json"> element; escaping
+    # "<" keeps a "</script>" inside any string from closing it early.
     payload = json.dumps({"cases": manifest["cases"], "rows": rows, "views": views},
                          allow_nan=False, separators=(",", ":")).replace("<", "\\u003c")
     (outdir / "index.html").write_text(HTML.replace("__PAYLOAD__", payload), encoding="utf-8")
 
 
+# Single-page viewer without external resources; write_report substitutes
+# __PAYLOAD__ with the JSON data. The script recomputes |H| and |Ĥ − H| in the
+# browser from the packed real/imaginary parts.
 HTML = r'''<!doctype html>
 <html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>UL DMRS laboratory</title>

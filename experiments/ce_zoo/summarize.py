@@ -1,6 +1,9 @@
 """Markdown table of every trained ce_zoo model vs Channelformer and LS interpolation
 (same validation split).
 
+Reads every <runs>/*/model.pt written by train.py (NMSE fields of the best epoch) and the
+LS-interpolation reference from a summary.json; rows sorted by overall validation NMSE.
+
     python experiments/ce_zoo/summarize.py runs/zoo [--channelformer experiments/channelformer/weights/channelformer_4x2.pt]
 """
 
@@ -19,6 +22,7 @@ CHANNELS = ("cdl-b", "cdl-c", "cdl-d", "umi", "uma")
 
 
 def row(name, params, overall, by_snr, by_ch=None):
+    """One table row: overall NMSE, NMSE in the PICK SNR bins and per channel (blank if missing)."""
     snr = " | ".join(f"{by_snr[i]:.1f}" for i in PICK)
     ch = " | ".join(f"{by_ch[c]:.1f}" if by_ch and c in by_ch else "" for c in CHANNELS)
     return f"| {name} | {params} | {overall:.2f} | {snr} | {ch} |"

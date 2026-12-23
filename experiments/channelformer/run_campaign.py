@@ -36,6 +36,7 @@ SNR_PER_MOD = {"qpsk": "-10:16:2", "qam16": "-4:24:2", "qam64": "2:30:2"}
 
 
 def provenance(repo: Path) -> dict:
+    """Git commit/dirty flag, library versions, GPU and the Channelformer checkpoint's epoch and NMSE."""
     def git(*a):
         try:
             return subprocess.check_output(["git", "-C", str(repo), *a], text=True).strip()
@@ -50,6 +51,7 @@ def provenance(repo: Path) -> dict:
 
 
 def base_cfg(args, ch, speed, mod, ests, snr=None):
+    """SimConfig of one scenario: single UE, no interference (IoT 0), 30 kHz SCS, CLI link options."""
     return SimConfig(
         channel=ch, speed_kmh=speed, num_ue=1, num_rx_ant=args.rx_ant, num_ue_ant=args.ue_ant,
         num_layers=args.rank,
@@ -63,6 +65,12 @@ def base_cfg(args, ch, speed, mod, ests, snr=None):
 
 
 def nmse_pass(cfg, slots, batch):
+    """CE NMSE [dB] per estimator and SNR against the perfect (true) channel.
+
+    NMSE = 10·log10(Σ_slots mean|h_hat - h|² / Σ_slots mean|h|²). All RNGs are reseeded
+    at every SNR point, so every point sees the same channels and noise shapes (common
+    random numbers) and the curves differ only by the SNR.
+    """
     sim = NRUplinkSimulator(cfg)
     ests = [e for e in cfg.channel_estimators if e != "perfect"]
     out = {e: [] for e in ests}
@@ -144,6 +152,7 @@ def main():
                 tbs = int(build_pusch_configs(cfg)[0].tb_size)
                 sim = NRUplinkSimulator(cfg)
                 camp = sim.run(verbose=False)
+                # Throughput = (1 - BLER) · TBS / slot duration, slot = 1 ms / (SCS / 15 kHz).
                 slot_s = 1e-3 / (cfg.subcarrier_spacing_khz / 15.0)
                 for curve in camp["iot"]["0.0"].values():
                     curve["throughput_mbps"] = [(1 - b) * tbs / slot_s / 1e6 for b in curve["bler"]]

@@ -1,6 +1,13 @@
-"""Compute saved-channel statistics and correlation plots without a GPU."""
+"""Compute saved-channel statistics and correlation plots without a GPU.
+
+Reads a channel bank written by run_generate_channels_ide.py and writes, per
+channel, power statistics, frequency/time correlation curves and RX
+second-moment eigenvalues (denoiserx_lab.workflow.channel_statistics).
+Edit the settings below and run this file.
+"""
 from pathlib import Path
 BASE = Path(__file__).resolve().parent
+# Input channel bank and output directory (must not be nested in each other).
 CHANNELS = BASE / "runs/channel_bank"
 OUTPUT = BASE / "runs/channel_statistics"
 

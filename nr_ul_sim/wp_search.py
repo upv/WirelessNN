@@ -29,6 +29,10 @@ label of an interval-censored regression (e.g. XGBoost survival:aft).
 The WP is where the BER *stays* below the target: the bracket is taken above
 the highest SNR whose BER exceeds the target. A lower SNR with BER below the
 target (noise) sets ``nonmonotone``.
+
+Evaluated SNRs are quantised to ``grid_db`` and clipped to [``lo``, ``hi``];
+an SNR is never measured twice. Used by :mod:`nr_ul_sim.random_campaign`,
+where ``measure`` is one Monte-Carlo point of the simulator.
 """
 
 from __future__ import annotations
@@ -50,7 +54,16 @@ def _ber_for_log(stat: dict) -> float:
 
 
 def classify(curve: list[tuple[float, dict]], target: float) -> dict:
-    """Position of the target in one estimator's curve (sorted by SNR)."""
+    """Position of the target in one estimator's curve (sorted by SNR).
+
+    With a = highest SNR whose BER > target:
+
+    * ``all_below``: no such SNR, every BER <= target;
+    * ``all_above``: a is the highest evaluated SNR;
+    * ``bracket``: a and b = next evaluated SNR above a (BER(b) <= target), WP in (a, b].
+
+    ``nonmonotone`` is set when some SNR below a already had BER <= target.
+    """
     snrs = [s for s, _ in curve]
     bers = [float(st["ber"]) for _, st in curve]
     above = [s for s, b in zip(snrs, bers) if b > target]
@@ -92,6 +105,11 @@ def is_floor(curve: list[tuple[float, dict]], target: float, ref_below: bool = F
 
 
 def interpolate_wp(a: float, st_a: dict, b: float, st_b: dict, target: float) -> float:
+    """SNR where log10(BER) crosses log10(target), linear in SNR between a and b.
+
+    wp = a + t · (b − a), t = clip((log10 target − log10 BER_a) / (log10 BER_b − log10 BER_a), 0, 1),
+    with zero BER replaced by half an error (:func:`_ber_for_log`); equal BERs give b.
+    """
     la, lb = math.log10(_ber_for_log(st_a)), math.log10(_ber_for_log(st_b))
     lt = math.log10(target)
     if la == lb:
@@ -120,11 +138,19 @@ def search_working_point(
     ``reference`` (perfect CSI) anchors two stopping rules for the other
     estimators: the flat-floor rule of :func:`is_floor`, and no climbing beyond
     ``max_excess_db`` above the reference's working-point bracket.
+
+    Returns ``{"num_points", "snr_db": sorted evaluated SNRs, "estimators":
+    {name: record}}``; a record has the curve (``snr_db``, ``ber``, ``bler``
+    and the raw counts), ``status``, ``reason``, ``wp_db``, ``wp_lower_db``,
+    ``wp_upper_db`` and ``nonmonotone`` (see the module docstring).
     """
     points: dict[float, dict[str, dict]] = {}
     if reference not in names:
         reference = None
 
+    # points[snr][name] = ErrorStats dict; quantize() maps any request onto the
+    # grid_db lattice inside [lo, hi] and evaluate() returns False when that
+    # grid point already exists, so the budget counts distinct SNRs.
     def quantize(s: float) -> float:
         return float(min(max(round(s / grid_db) * grid_db, lo), hi))
 
@@ -139,7 +165,12 @@ def search_working_point(
         return {n: [(s, points[s][n]) for s in sorted(points)] for n in names}
 
     def ref_state(cv, cls, smax):
-        """(reference below target at smax, cap SNR for climbing)."""
+        """(reference below target at smax, cap SNR for climbing).
+
+        The cap is ``max_excess_db`` above the reference's bracket upper end,
+        or above the lowest SNR when the reference is below target everywhere;
+        no cap while the reference itself is still above target.
+        """
         if reference is None:
             return False, math.inf
         below = float(points[smax][reference]["ber"]) <= target
@@ -151,11 +182,24 @@ def search_working_point(
         return below, math.inf
 
     def stop_climbing(n, cv, cls, smax):
+        """True when estimator n should not pull the search to higher SNR."""
         below, cap = ref_state(cv, cls, smax)
         if n == reference:
             return is_floor(cv[n], target)
         return is_floor(cv[n], target, ref_below=below) or smax >= cap
 
+    # One new SNR per iteration, by priority:
+    # 1. bracket upwards: some estimator is above target at every SNR (and
+    #    may still climb): step coarse_db above the highest SNR, 1.5x when
+    #    even the best of them is still far away (BER > 0.2);
+    # 2. bracket downwards: some estimator is at or below target everywhere:
+    #    step coarse_db below the lowest SNR, 1.5x when none of them had a
+    #    single bit error there;
+    # 3. refine: bisect the widest bracket still wider than fine_db
+    #    (any() stops at the first midpoint that is new after quantisation).
+    # A step whose quantised SNR was already measured falls through to the
+    # next rule; the loop ends when nothing new can be evaluated or the
+    # budget max_points is spent.
     evaluate(start)
     while len(points) < max_points:
         cv = curves()
@@ -172,6 +216,8 @@ def search_working_point(
             closest = max(float(cv[n][0][1]["ber"]) for n in down)
             if evaluate(smin - coarse_db * (1.5 if closest == 0.0 else 1.0)):
                 continue
+        # Brackets sorted widest first (key a − b = −width); identical
+        # brackets of several estimators are bisected once.
         gaps = sorted(
             {(c["a"], c["b"]) for c in cls.values()
              if c["kind"] == "bracket" and c["b"] - c["a"] > fine_db + 1e-9},
@@ -180,6 +226,9 @@ def search_working_point(
         if not any(evaluate(0.5 * (a + b)) for a, b in gaps):
             break
 
+    # Final labels. right_censored reasons in priority order: hi_limit (range
+    # exhausted), floor (error floor detected), excess_loss (climbing capped
+    # by the reference), budget. left_censored: lo_limit or budget.
     cv = curves()
     cls_all = {n: classify(cv[n], target) for n in names}
     smax, smin = max(points), min(points)

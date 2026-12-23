@@ -1,7 +1,23 @@
 #!/usr/bin/env python3
 """Collect the campaign JSONs written by run_campaigns.sh / run_paper_ce_campaign.sh into tables and figures.
 
-    .venv/bin/python scripts/campaigns/summarize_campaigns.py reports/x/campaigns
+    .venv/bin/python scripts/campaigns/summarize_campaigns.py reports/x/campaigns [outdir]
+
+Each campaign JSON holds, per IoT and per receiver or estimator, the BER curve
+and the working points (per-antenna SNR [dB] at coded BER = 1e-2 and at
+BLER = 0.1; ``None`` if not reached). Campaigns are keyed by their directory
+name (``rx_<channel>_<mod>_<ue cfg>``, ``ce_<channel>_<mod>_ue<N>``,
+``speed_<kmh>``, ``cov_<method>``). Writes ``campaign_summary.md`` /
+``campaign_summary.json`` and two figures. Derived quantities, all at
+BER = 1e-2 and over the cells where both working points exist:
+
+- IRC gain over L-MMSE = WP(L-MMSE) - WP(IRC) (positive: IRC needs less SNR);
+- L-MMSE loss vs ideal MMSE = WP(L-MMSE, LS-linear CSI) - WP(ideal MMSE);
+- ZF loss vs L-MMSE = WP(ZF) - WP(L-MMSE);
+- CE loss = WP(estimator) - WP(perfect CSI) of the same campaign and IoT
+  (same slots), with median, mean, p90 (linear-interpolated 90th
+  percentile) and per-group medians. Cells where an estimator did not reach
+  the target are left out, so these statistics are conditional on success.
 """
 
 from __future__ import annotations
@@ -28,6 +44,7 @@ MODS = ["qpsk", "qam16", "qam64"]
 
 
 def load(root: Path) -> dict[str, dict]:
+    """Every ``root/*/*/*.json``, keyed by the name of the directory holding it."""
     out = {}
     for path in sorted(root.glob("*/*/*.json")):
         out[path.parent.name] = json.loads(path.read_text())
@@ -35,10 +52,12 @@ def load(root: Path) -> dict[str, dict]:
 
 
 def fmt(v) -> str:
+    """Working point to 0.1 dB in a fixed-width cell; ``n/r`` if not reached."""
     return "  n/r " if v is None else f"{v:6.1f}"
 
 
 def receiver_tables(camps: dict, lines: list[str], summary: dict) -> None:
+    """Working point of every receiver per channel / modulation / IoT, then gain aggregates."""
     lines.append("## Receivers: working point SNR [dB] (BER = 1e-2 / BLER = 0.1), 68 PRB, LS-linear CSI\n")
     for cfg_name, cfg_label in (("ue1_r1", "1 UE, rank 1"), ("ue2_r1", "2 UE, rank 1"), ("ue2_r2", "2 UE, rank 2")):
         lines.append(f"### {cfg_label}\n")
@@ -59,7 +78,9 @@ def receiver_tables(camps: dict, lines: list[str], summary: dict) -> None:
                         lines.append(f"| {ch} | {mod} | {float(iot):g} | " + " | ".join(fmt(v) for v in vals) + " |")
             lines.append("")
 
-    # gains of IRC over L-MMSE and CE loss of L-MMSE vs Ideal MMSE
+    # Paired working-point differences per IoT, pooled over channels,
+    # modulations and UE configurations: IRC gain = WP(L-MMSE) - WP(IRC),
+    # CSI cost = WP(L-MMSE) - WP(ideal MMSE), ZF loss = WP(ZF) - WP(L-MMSE).
     gains = defaultdict(list)
     for row in summary.get("receivers", []):
         if row["metric"] != "BER=1e-2":
@@ -81,6 +102,12 @@ def receiver_tables(camps: dict, lines: list[str], summary: dict) -> None:
 
 
 def ce_tables(camps: dict, lines: list[str], summary: dict, outdir: Path) -> None:
+    """IRC working point per estimator, the CE-loss table / box plot and the speed study.
+
+    CE loss = WP(estimator) - WP(perfect CSI) in the same campaign and IoT,
+    filed under the estimator and under (estimator, modulation / channel /
+    UE count); cells where either working point is missing are skipped.
+    """
     lines.append("## Channel estimation with IRC: working point SNR [dB] at BER = 1e-2, 68 PRB\n")
     lines.append("| channel | mod | UE | IoT | " + " | ".join(ESTIMATORS) + " |")
     lines.append("|---|---|---|---|" + "---|" * len(ESTIMATORS))
@@ -155,6 +182,12 @@ def ce_tables(camps: dict, lines: list[str], summary: dict, outdir: Path) -> Non
 
 
 def cov_tables(camps: dict, lines: list[str], summary: dict) -> None:
+    """L-MMSE and IRC working points for each IRC interference-covariance method.
+
+    ``perfect``: true covariance from the interferer channels; ``residual``:
+    DMRS residual y - Ĥp minus N0 I; ``estimated``: R_yy minus N0 I (includes
+    the serving signal).
+    """
     rows = []
     for cov in ("perfect", "residual", "estimated"):
         camp = camps.get(f"cov_{cov}")
@@ -205,6 +238,7 @@ def overview_figure(camps: dict, outdir: Path) -> None:
 
 
 def main() -> int:
+    """Load the campaigns under ``argv[1]`` and write the summary into ``argv[2]`` (default: same)."""
     root = Path(sys.argv[1])
     outdir = Path(sys.argv[2]) if len(sys.argv) > 2 else root
     camps = load(root)

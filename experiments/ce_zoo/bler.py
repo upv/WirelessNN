@@ -27,6 +27,9 @@ SNR_PER_MOD = {"qpsk": "-5:3:1", "qam16": "3:14:1", "qam64": "8:24:1"}
 
 
 def cfg_for(args, ch, mod, snr):
+    """SimConfig of one (channel, modulation) run: 1 UE, 4 RX, 2 UE antennas, rank 2,
+    68 PRB at 30 kHz, DMRS type A with one additional position (symbols 2 and 11),
+    no interference, LMMSE detector, fixed seed 42 for every estimator."""
     from nr_ul_sim import SimConfig
     return SimConfig(
         channel=ch, speed_kmh=args.speed, num_ue=1, num_rx_ant=4, num_ue_ant=2, num_layers=2,
@@ -39,6 +42,7 @@ def cfg_for(args, ch, mod, snr):
 
 
 def simulate(args):
+    """Run every (channel, modulation) campaign; one JSON each, existing files skipped."""
     import torch
     from nr_ul_sim import NRUplinkSimulator
     from nr_ul_sim.parameters import parse_csv_floats
@@ -63,7 +67,11 @@ def simulate(args):
 
 
 def summary(args):
-    """One markdown table: params, val NMSE, mean SNR at 10 % BLER over the channels."""
+    """One markdown table: params, val NMSE, mean SNR at 10 % BLER over the channels.
+
+    The last column is the SNR loss against perfect CSI, averaged over the
+    (channel, modulation) pairs where both reached 10 % BLER; rows sorted by it.
+    """
     import torch
     wp = {}
     for f in sorted(args.out.glob("*.json")):
