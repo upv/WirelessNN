@@ -1,4 +1,25 @@
 """Generate independent, replayable CE examples; run from the repository root."""
+# (The docstring above is also the --help text, so the module notes are comments.)
+#
+# Dataset for learning LS denoising: every record is one slot of one rank-1 UE received
+# on 4 RX antennas (16 PRB, FFT 256, 14 symbols), with its own random channel, SNR,
+# IoT and interferers, so records are statistically independent and each one can be
+# regenerated from its seed. The chain per record is TX grid -> serving channel ->
+# + per-link interference + noise -> Sionna LS with linear interpolation (``ls_lin``),
+# and every linear term is stored separately so the error can be decomposed.
+#
+# Sampling plan (``plan``): per split a balanced set of cells channel (5) x IoT
+# {0, 10, 20} dB x 10-dB SNR band {[-20, -10), [-10, 0), [0, 10)}, shuffled; SNR
+# uniform in the band, modulation and interferer count (2..6) random. IoT = total
+# interference power per RX antenna and RE relative to N0; 0 dB means no interference.
+#
+# Shapes in a record (RX = 4, T = 14, F = 12·num_prb, D DMRS symbols, M = F/4,
+# I interferers): h_true / h_ls* [RX, T, F]; y, noise, interference [RX, T, F];
+# interference_per_link and h_interferers [I, RX, T, F]; ls_pilots* [RX, D, M].
+#
+# Output layout: <outdir>/config.json (recipe and source/library provenance),
+# records/<id>/{sample.npz, parameters.npz, meta.json} written atomically through a
+# ".pending" directory with SHA-256 checksums, index.jsonl and summary.json.
 from __future__ import annotations
 
 import argparse
@@ -40,7 +61,13 @@ def write_json(path, obj):
 
 
 def plan(seed=20261014, counts=(540, 180, 180)):
-    """Randomized stratification over model x IoT x 10-dB SNR band, per split."""
+    """Randomized stratification over model x IoT x 10-dB SNR band, per split.
+
+    Returns one row per record (id, split, seed, channel, iot_db, snr_db,
+    snr_bin_low_db, modulation, num_interferers_configured). Every record seed comes
+    from SeedSequence([seed, split, index, 193]), so a record does not depend on how
+    many others are generated.
+    """
     if any(n <= 0 or n % 45 for n in counts):
         raise ValueError("Each split size must be a positive multiple of 45 (5 x 3 x 3)")
     rows = []
@@ -60,6 +87,8 @@ def plan(seed=20261014, counts=(540, 180, 180)):
 
 
 class CaptureCIR:
+    """Wraps a channel model and keeps the last channel impulse response (a, tau) it returned."""
+
     def __init__(self, model):
         self.model = model
 
@@ -87,6 +116,10 @@ def snapshot(model, prefix, result):
 
 
 def make_links(cfg, n, rng):
+    """``n`` random links of ``cfg.channel`` (CDL draws, or a frozen UMi/UMa drop), speeds in SPEED_RANGE.
+
+    Returns the channel model, per-link info dicts and the numeric arrays that fix it.
+    """
     if cfg.channel.startswith("cdl"):
         links = [sample_cdl_link(rng, cfg.channel) for _ in range(n)]
         for link in links:
@@ -105,6 +138,10 @@ def pilot_blocks(grid, pilot_grid, dmrs_symbols):
     """CDM-aware LS: average the two nonzero pilots of each four-SC block.
 
     grid: [...,14,F], pilots: [14,F], returns [...,2,F/4]. Rank-1 port 0 only.
+
+    Port 0 uses CDM group 0, i.e. the even subcarriers, with OCC weights +1/+1, so the
+    LS values grid / pilot on subcarriers 4m and 4m + 2 are averaged (despread) into
+    block m (centre subcarrier 4m + 1). The "2" in the shape is the D = 2 DMRS symbols.
     """
     obs = grid[..., dmrs_symbols, 0::2] / pilot_grid[dmrs_symbols, 0::2]
     return obs.reshape(*obs.shape[:-1], -1, 2).mean(-1)
@@ -132,6 +169,16 @@ def validate_record(data, meta):
 
 @torch.no_grad()
 def generate_record(row, *, num_prb=16, fft_size=256):
+    """Simulate one planned record; returns (data arrays, channel parameters, meta).
+
+    Received grid y = y_target + interference + noise with
+      y_target       = serving channel applied to the TX grid,
+      interference   = Σ_i h_i · x_i · sqrt(N0 · INR / I), INR = 10^(IoT/10), so I
+                       unit-power interferers sum to INR · N0,
+      noise          ~ CN(0, N0), N0 = 10^(-SNR/10).
+    LS is linear in y, so h_ls = ce(y_target) + ce(noise) + ce(interference) and the
+    three parts are stored as h_ls_clean / h_ls_noise / h_ls_interference.
+    """
     started = time.perf_counter()
     seed = row["seed"]
     sionna.phy.config.device = "cuda:0" if _select_device().type == "cuda" else "cpu"

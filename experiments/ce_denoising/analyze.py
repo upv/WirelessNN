@@ -1,4 +1,19 @@
 """Train-only linear baselines, validation tuning, held-out MSE/NMSE and BCE."""
+# (The docstring above is also the --help text, so the module notes are comments.)
+#
+# Reference estimators on the generate.py dataset, all mapping one RX antenna's
+# despread pilots x = ls_pilots [D·M] to its full channel h [T·F]:
+#   ls_linear          Sionna LS + linear interpolation (h_ls as stored)
+#   ls_time_average    h_ls averaged over the DMRS symbols, the same on every symbol
+#   dft_fixed_window   delay-domain hard window (``hard_window``)
+#   ridge_input_only   affine LMMSE fitted on training (noisy pilots -> h) pairs,
+#                      ridge-regularised; needs no noise level at test time
+#   lmmse_known_inr    affine LMMSE fitted on (clean pilots -> h), with the record's
+#                      nominal pilot disturbance variance added at test time
+#   ls_clean_floor     LS of the noise- and interference-free signal (interpolation floor)
+#   zero, perfect_reference   trivial bounds
+# Regularisation is chosen on the validation split; MSE, pooled NMSE and BCE are
+# reported on the test split, with bootstrap intervals.
 from __future__ import annotations
 
 import argparse
@@ -23,12 +38,20 @@ def load_sample(root, row, keys):
 
 
 def time_matrix(symbols, num_symbols=14):
+    """[T, D] linear interpolation between the DMRS symbols, held constant outside them (np.interp)."""
     return np.stack([np.interp(np.arange(num_symbols), symbols, np.eye(len(symbols))[i])
                      for i in range(len(symbols))], axis=-1)
 
 
 def hard_window(pilots, num_sc, dmrs, pos_us=3.0, neg_us=1.0):
-    """Fixed linear DFT filter and time interpolation, matching windowed_ce.py."""
+    """Fixed linear DFT filter and time interpolation, matching windowed_ce.py.
+
+    pilots [RX, D, M] -> [RX, T, num_sc] complex64. taps = IDFT_M(pilots), keep taps
+    0 .. pos (delays up to pos_us) and M - neg .. M - 1 (down to -neg_us), tap spacing
+    1 / (num_sc · 30 kHz); then a num_sc-point DFT of the zero-padded taps, where the
+    factor e^{+j2πk/num_sc} shifts the result by one subcarrier so block m lands on
+    its centre 4m + 1; then ``time_matrix``.
+    """
     m = pilots.shape[-1]
     half = (m + 1) // 2
     tau = 1.0 / (num_sc * 30e3)
@@ -48,6 +71,8 @@ def hard_window(pilots, num_sc, dmrs, pos_us=3.0, neg_us=1.0):
 
 
 def load_training(root, rows):
+    """Training pairs, one row per (record, RX antenna): noisy pilots [N, D·M],
+    clean pilots [N, D·M] and true channel [N, T·F], complex128."""
     obs, clean, truth = [], [], []
     for row in rows:
         a = load_sample(root, row, ('ls_pilots', 'ls_pilots_clean', 'h_true'))
@@ -58,6 +83,12 @@ def load_training(root, rows):
 
 
 def linear_fit(x, y):
+    """Sample statistics of an affine LMMSE estimator y ≈ my + (x - mx) W (row vectors).
+
+    C_xx = (x - mx)ᴴ(x - mx) / N, C_xy = (x - mx)ᴴ(y - my) / N, C_xx = U Λ Uᴴ (Λ clamped
+    at 0). Stores Uᴴ C_xy so that ``predict`` can apply W = (C_xx + r I)^-1 C_xy for any
+    regulariser r without a new inversion; ``scale`` = mean diagonal of C_xx.
+    """
     mx, my = x.mean(0), y.mean(0)
     xc, yc = x-mx, y-my
     cov = xc.conj().T @ xc / len(x)
@@ -68,6 +99,12 @@ def linear_fit(x, y):
 
 
 def predict(fit, x, regularizer):
+    """ŷ = my + (x - mx) U (Λ + r)^-1 Uᴴ C_xy = my + (x - mx)(C_xx + r I)^-1 C_xy, r >= 1e-10.
+
+    With the "wiener" fit (C_xx from clean pilots) and r = the pilot disturbance
+    variance this is the LMMSE estimate under white noise: C_obs = C_clean + r I and
+    the cross-covariance with h is unchanged by independent noise.
+    """
     z = (x-fit['mx']) @ fit['u']
     z /= (fit['ev'] + max(float(regularizer), 1e-10))
     return z @ fit['cross'] + fit['my']
@@ -75,12 +112,17 @@ def predict(fit, x, regularizer):
 
 def nominal_pilot_variance(row):
     # Pilot amplitude sqrt(2), average of two pilots: (N0+I0)/(2*2).
+    # I0 = N0 · 10^(IoT/10), and no interference for IoT = 0 dB.
     n0 = 10 ** (-row['snr_db'] / 10)
     inr = 0 if row['iot_db'] == 0 else 10 ** (row['iot_db'] / 10)
     return n0 * (1 + inr) / 4
 
 
 def tune(root, rows, ridge, wiener):
+    """Pick the regularisation factor alpha of each fit by validation MSE.
+
+    ridge: r = alpha · mean input variance; wiener: r = alpha · nominal pilot variance.
+    """
     samples = [(r, load_sample(root, r, ('ls_pilots', 'h_true'))) for r in rows]
     ridge_grid, wiener_grid = (0.0, .001, .01, .1, 1., 10.), (.25, .5, 1., 2., 4.)
     scores = {}
@@ -100,6 +142,8 @@ def tune(root, rows, ridge, wiener):
 
 
 def bootstrap_interval(x, target_power=None, *, seed=79, db=False):
+    """95 % bootstrap interval (2000 resamples) of mean(x), or of mean(x) / mean(power)
+    (pooled NMSE) when ``target_power`` is given, optionally in dB."""
     rng = np.random.default_rng(seed)
     x = np.asarray(x)
     idx = rng.integers(len(x), size=(2000, len(x)))
@@ -112,6 +156,8 @@ def bootstrap_interval(x, target_power=None, *, seed=79, db=False):
 
 
 def summarize(records, group_keys=()):
+    """Per (method, *group_keys): mean MSE, pooled NMSE = 10·log10(Σ mse / Σ power),
+    median per-record NMSE, bootstrap intervals and mean BCE."""
     groups = {}
     for row in records:
         key = tuple(row[k] for k in ('method', *group_keys))
@@ -179,6 +225,7 @@ def evaluate(root, outdir):
             'ls_clean_floor': a['h_ls_clean'],
             'perfect_reference': a['h_true'],
         }
+        # BCE of the coded bits after MRC with each estimate; per-RE disturbance N0 + I0.
         y, x, mask = [torch.from_numpy(a[k].copy()) for k in ('y','x_tx','data_mask')]
         nv = 4 * nominal_pilot_variance(row)
         for method, pred in estimates.items():

@@ -16,6 +16,28 @@ adds a check against an earlier campaign with the same plan.
 
 ``interp_check.json`` holds ``{"configs": [...], "rows": [{"campaign", "dense", ...}]}``
 from re-running configurations with a finer search.
+
+Definitions used throughout (one record = one random configuration; every
+estimator of a record is measured on the same slots):
+
+- Working point WP: per-antenna SNR [dB] where the coded BER of the IRC
+  receiver crosses T = 1e-2, log-linearly interpolated inside the last
+  bracket [a, b] the search evaluated (``nr_ul_sim.wp_search``). Each
+  estimator carries an interval label: ``ok`` (WP found), ``right_censored``
+  (WP above the highest SNR searched) or ``left_censored`` (WP below the
+  lowest one).
+- CE loss = WP(estimator) - WP(perfect CSI) of the same record, in dB.
+  ``loss`` keeps only ``ok``/``ok`` pairs, so its medians ignore the
+  configurations an estimator failed on and flatter unreliable estimators.
+  ``closs`` instead counts a right-censored WP as +inf and a left-censored
+  one as -inf; the quantiles of that list (``cq``, inverted-CDF so infinities
+  stay infinite) stay finite while at most a share 1 - q of the losses is
+  +inf (and less than q is -inf), and are printed as "not found" otherwise.
+  Records without a perfect-CSI WP are excluded.
+- p90: 90th percentile (linear interpolation) of the ``ok``/``ok`` losses.
+
+The report is assembled as Markdown lines in ``L``; the "Key results" block
+is computed last and inserted after the title.
 """
 
 from __future__ import annotations
@@ -57,8 +79,10 @@ COLOR = {"ls_nn": "#4c78a8", "ls_lin": "#f58518", "ls_lin_time_avg": "#54a24b", 
          "a_mmse": "#d62728", "ra_a_mmse": "#17becf"}
 MODELS = ["cdl-b", "cdl-c", "cdl-d", "umi", "uma"]
 MODS = ["qpsk", "qam16", "qam64"]
-T = 1e-2
+T = 1e-2  # target BER of the working point
 
+# Records: one JSON line per configuration; later lines with the same id
+# (re-runs) win, lines cut by a killed worker are skipped.
 recs = {}
 for f in sorted((O / "results").glob("worker_*.jsonl")):
     for line in open(f):
@@ -80,10 +104,12 @@ GPU = cfg.get("gpu", "RTX PRO 4000 Blackwell")  # campaigns before 2026-10-05 di
 
 
 def ds_of(u):
+    """Delay spread [ns] of one UE: the CDL draw, or the 38.901 LSP for UMi/UMa."""
     return u.get("ds_ns", u.get("lsp_ds_ns"))
 
 
 def loss(r, e):
+    """CE loss WP(e) - WP(perfect) [dB] of record ``r``; ``None`` unless both are ``ok``."""
     E = r["estimators"]
     if E[e]["status"] == "ok" and E["perfect"]["status"] == "ok":
         return E[e]["wp_db"] - E["perfect"]["wp_db"]
@@ -91,6 +117,7 @@ def loss(r, e):
 
 
 def med(v):
+    """Median formatted to 0.01 dB, a dash for an empty list."""
     return f"{np.median(v):.2f}" if len(v) else "—"
 
 
@@ -118,6 +145,15 @@ add(f"""- Channel models: {', '.join(m.upper() for m in cfg['channels'])}; {a['p
 """)
 
 # --------------------------------------------------------------------------- verification
+# Recompute every label from the stored BER curve. ``classify`` finds the
+# bracket [a, b]: a is the highest SNR with BER > T, b the next evaluated SNR.
+# The WP is then a + t·(b - a) with
+# t = clip((log10 T - log10 BER_a) / (log10 BER_b - log10 BER_a), 0, 1),
+# a zero BER clipped to half an error (0.5 / num_bits). An ``ok`` label whose
+# stored WP differs by more than 1e-9 dB, or a non-``ok`` label whose curve
+# does bracket T, counts as a mismatch. Also collected: the bracket widths
+# and how often the upper bracket point had no bit error at all (its BER is
+# then the 0.5-error clip, which the interpolation uses as BER_b).
 mism = 0
 n_ok = 0
 widths = []
@@ -148,13 +184,28 @@ add(f"""| check | result |
 | bracket width | 2 dB in {np.mean(np.array(widths) == 2.0):.0%} of cases, 1.5 dB in {np.mean(np.array(widths) == 1.5):.0%} |
 | upper bracket point without errors (BER = 0) | {zero_b / max(n_ok, 1):.0%} |
 """)
+# Optional label accuracy: d = WP(campaign) - WP(dense re-run) per pair;
+# bias = mean(d), spread = std(d), worst case = max|d|.
 if interp:
     d = np.array([x["campaign"] - x["dense"] for x in interp["rows"]])
     add(f"Label accuracy: {len(interp['configs'])} random configurations re-run with refinement to 0.5 dB (the campaign grid) for perfect and LS-linear, {len(d)} pairs: "
         f"bias {d.mean():+.2f} dB, std {d.std():.2f} dB, max {np.abs(d).max():.2f} dB (includes the Monte-Carlo noise of the re-run). "
         "A zero-error upper point adds no extra bias.\n")
 
-# physics: WP vs reference SINR
+# Physics check: perfect-CSI WP against the theoretical post-IRC SINR, no IoT.
+# The feature sinr_ref_eff_db is computed at SNR_ref = 10 dB with perfect CSI:
+# per RE and layer l the MMSE-IRC SINR is
+# SINR_l = 1 / [(I + Hᴴ R⁻¹ H)⁻¹]_ll - 1 with R = N0 I (+ R_int with IoT),
+# and the effective SINR is the capacity-equivalent mean over REs, layers and
+# slots: SINR_eff = 2^(mean log2(1 + SINR_l)) - 1.
+# Without interference the SINR grows by about 1 dB per dB of SNR, so at the
+# WP the effective SINR is ≈ sinr_ref_eff_db + (WP - 10); its median over
+# configurations is the "required eff. SINR". Shannon limit of the MCS:
+# SINR_min = 2^(R·Q_m) - 1 for R·Q_m information bits per RE and layer
+# (QPSK MCS 5 R = 379/1024, 16QAM MCS 14 553/1024, 64QAM MCS 20 567/1024,
+# 38.214 Table 5.1.3.1-1). gap = required - Shannon. A linear fit
+# WP ≈ k·SINR + b gives the residual std; the correlation is expected to be
+# close to -1 (a better channel needs less SNR).
 add("**Agreement with theory.** Perfect-CSI working point against the theoretical effective post-IRC SINR (feature `sinr_ref_eff_db` at SNR 10 dB), no IoT:\n")
 add("| modulation | n | correlation | residual std, dB | required eff. SINR, dB | Shannon limit, dB | gap, dB |")
 add("|---|---|---|---|---|---|---|")
@@ -187,6 +238,11 @@ add("\n![WP vs SINR](wp_vs_sinr.png)\n")
 add("The gap to Shannon grows with the modulation order (BICM, max-log, short LDPC blocks), as expected.\n")
 
 # --------------------------------------------------------------------------- censoring
+# Share of ``ok`` labels per channel model and estimator, then the counts of
+# the censoring reasons: right-censored ``floor`` (BER error floor above T),
+# ``hi_limit`` (search reached the SNR ceiling), ``excess_loss`` (more than
+# 15 dB worse than perfect CSI), ``budget`` (point budget spent); left-censored
+# ``lo_limit`` (BER already below T at the lowest SNR).
 add("## 3. Censoring\n")
 add("Share of configurations where the working point was found (`ok`), and censoring reasons:\n")
 add("| model | " + " | ".join(LABEL[e] for e in EST) + " |")
@@ -217,6 +273,10 @@ add("")
 
 
 def by_bins(title, key, bins, fmt):
+    """Table of median CE loss (``ok``/``ok`` only) per bin ``lo <= key(r) < hi``.
+
+    ``n`` is the number of records in the bin, before dropping censored pairs.
+    """
     add(f"**By {title}** (median CE loss, dB):\n")
     add("| " + title + " | n | " + " | ".join(LABEL[e] for e in CE) + " |")
     add("|---|---|" + "---|" * len(CE))
@@ -226,6 +286,7 @@ def by_bins(title, key, bins, fmt):
     add("")
 
 
+# Layer configurations are binned through the code 10·#UE + rank.
 by_bins("modulation", lambda r: MODS.index(r["modulation"]), [(0, 1), (1, 2), (2, 3)], lambda lo, hi: MODS[lo])
 by_bins("number of layers", lambda r: r["num_ue"] * 10 + r["rank"], [(11, 12), (12, 13), (21, 22), (22, 23)],
         lambda lo, hi: f"{lo // 10} UE × r{lo % 10}")
@@ -253,7 +314,9 @@ fig.savefig(R / "ce_loss_by_model.png", dpi=130)
 plt.close(fig)
 add("![CE loss by model](ce_loss_by_model.png)\n")
 
-# figure: loss vs speed and vs DS
+# Median CE loss against max UE speed (linear bins) and UE 0 delay spread
+# (logarithmic bins, plotted at the geometric bin centre); a bin is drawn only
+# with at least 20 ok/ok pairs.
 fig, axes = plt.subplots(1, 2, figsize=(12, 4.2))
 for ax, key, xl, edges, logx in (
         (axes[0], lambda r: max(u["speed_kmh"] for u in r["ue"]), "max UE speed [km/h]", np.linspace(0, 120, 9), False),
@@ -281,7 +344,8 @@ plt.close(fig)
 add("![CE loss vs speed and DS](ce_loss_vs_speed_ds.png)\n")
 add("Medians use found working points only; at high speed some estimators (LS-lin+time avg in particular) end up censored as `floor`, so the real loss there is larger than the median shows.\n")
 
-# best estimator
+# Best realisable estimator per record: lowest WP among the ``ok`` estimators
+# (perfect CSI excluded); records where none is ``ok`` are not counted.
 best = collections.Counter()
 for r in recs:
     vals = {e: r["estimators"][e]["wp_db"] for e in CE if r["estimators"][e]["status"] == "ok"}
@@ -309,7 +373,10 @@ for ch in MODELS:
                 cells.append(f"{np.median(v):.1f}" if v else "—")
     add(f"| {ch} | " + " | ".join(cells) + " |")
 add("")
-# IoT offset
+# IoT offset: median of WP + sinr_ref_eff_db - 10, the effective SINR at the
+# working point estimated as in section 2, per IoT bin (16QAM). With
+# interference the feature includes R_int, so a growing offset shows how
+# optimistic its wideband covariance is.
 add("The WP offset from the theoretical SINR grows with IoT (16QAM): ")
 parts = []
 for lo, hi in ((0, 0.01), (0.5, 5), (5, 10), (10, 15), (15, 20.1)):
@@ -319,6 +386,9 @@ for lo, hi in ((0, 0.01), (0.5, 5), (5, 10), (10, 15), (15, 20.1)):
 add("; ".join(parts) + " dB. The feature `sinr_ref_eff_db` uses the wideband interference covariance and does not see its frequency selectivity, so it is optimistic under strong interference; a working-point model needs `iot_db` as a separate input.\n")
 
 # --------------------------------------------------------------------------- lmmse_ce prior
+# Share of configurations (perfect CSI ``ok``) where lmmse_ce is censored,
+# split by whether UE 1's delay spread exceeds twice UE 0's: a prior that
+# only covers UE 0 under-estimates the delay spread of UE 1.
 add("## 6. Findings and recommendations\n")
 cens = collections.defaultdict(list)
 for r in recs:
@@ -349,6 +419,7 @@ add("""2. **LS-lin+time avg** is mostly censored as `floor` above 60 km/h: avera
 """)
 
 def iot_med(e, lo, hi):
+    """Median ``ok``/``ok`` CE loss of estimator ``e`` for ``lo <= IoT < hi``."""
     return np.median([x for r in recs if lo <= r["iot_db"] < hi and (x := loss(r, e)) is not None])
 add(f"""7. **Soft window and interference.** The soft-window loss grows with IoT from {iot_med('ls_soft_window', 0, 0.01):.1f} to {iot_med('ls_soft_window', 15, 20.1):.1f} dB, the hard window's from {iot_med('ls_hard_window', 0, 0.01):.1f} to {iot_med('ls_hard_window', 15, 20.1):.1f} dB. With `--ce-soft-noise-mode thermal` the Wiener threshold is set from N0 while interference raises the per-tap floor to N0·(1+INR), so the soft window lets interference taps through; the default `outside` mode estimates the floor from the taps outside the window.
 """)
@@ -372,6 +443,7 @@ def cq(rows, e, q=50):
 
 
 def fq(x):
+    """Format a censored quantile: dash for NaN (no data), "not found" for ±inf."""
     if math.isnan(x):
         return "—"
     return "not found" if math.isinf(x) else f"{x:.2f}"
@@ -399,6 +471,11 @@ The medians in section 4 use found working points only and therefore flatter est
     add("**A-MMSE against the other estimators on the same configurations.** Better / worse means a working-point difference above 0.25 dB, or a working point found by only one of the two:\n")
     add("| against | n | A-MMSE better | same (±0.25 dB) | A-MMSE worse | neither found | median WP(A-MMSE) − WP(other), dB |")
     add("|---|---|---|---|---|---|---|")
+    # Paired comparison on censored losses a (A-MMSE) and o (other), records
+    # with a perfect-CSI WP only. Both finite: better if a < o - 0.25 dB, worse
+    # if a > o + 0.25 dB, otherwise same; the median difference uses these
+    # pairs only. Both censored on the same side: "neither found". Otherwise
+    # the infinite one loses (+inf) or wins (-inf).
     for e in F[1:]:
         b = s = w = nn = 0
         dd = []
@@ -422,6 +499,7 @@ The medians in section 4 use found working points only and therefore flatter est
     G = [e for e in ("a_mmse", "ra_a_mmse", "lmmse_data", "denoise_nn", "lmmse_ce", "lmmse_exp", "ls_lin") if e in CE]
 
     def cbins(title, groups):
+        """Table of the median censored CE loss per ``(name, records)`` group."""
         add(f"**By {title}** (median censored loss, dB):\n")
         add(f"| {title} | n | " + " | ".join(LABEL[e] for e in G) + " |")
         add("|---|---|" + "---|" * len(G))
@@ -482,6 +560,8 @@ if COMPARE:
                     old[x["id"]] = x
                 except json.JSONDecodeError:
                     pass
+    # Records present in both campaigns with the same seed; ΔWP = new - old per
+    # estimator where both labels are ``ok``.
     common = [r for r in recs if r["id"] in old and old[r["id"]]["seed"] == r["seed"]]
     add(f"## {sec}. Comparison with campaign `{COMPARE.name}`\n")
     sec += 1
@@ -501,6 +581,7 @@ if COMPARE:
 
 # key conclusions, inserted after the header
 def ce_med(e):
+    """Median ``ok``/``ok`` CE loss of estimator ``e`` over all records."""
     return np.median([x for r in recs if (x := loss(r, e)) is not None])
 ok_share = {e: np.mean([r["estimators"][e]["status"] == "ok" for r in recs]) for e in EST}
 interp_txt = ""

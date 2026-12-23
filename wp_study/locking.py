@@ -3,6 +3,58 @@
 Acquisition is strict by default. Explicit opt-in local recovery is serialized
 separately and requires a complete identity plus evidence of death.
 """
+# The docstring above is the argparse description of ``python -m
+# wp_study.locking``; the protocol is documented here.
+#
+# Ownership. A directory has at most one writer. The writer owns the
+# directory while the marker file <root>/.writer.lock exists and was created
+# by it. Mutual exclusion comes from the atomic O_CREAT | O_EXCL create alone
+# (the same path and semantics as the legacy writers, which therefore still
+# exclude each other with new ones). After creating the marker, the owner
+# writes its identity as one JSON line and fsyncs it (owner_metadata):
+#   protocol            "wp-study-writer-v2"
+#   owner_id            random UUID of this acquisition
+#   pid, process_start_ticks   PID and its start time (field 22 of /proc/<pid>/stat),
+#                       which together identify a process even after PID reuse
+#   hostname, machine_id_sha256, boot_id, pid_namespace   where the PID is valid
+#   acquired_at         UTC timestamp, informational
+#
+# Release. On exit the owner unlinks the marker only if the path still names
+# the inode it created and (once written) still holds its own bytes; anything
+# else means an external actor intervened, so the marker is left alone with a
+# warning.
+#
+# Signals. Creation and release run with SIGINT/SIGTERM blocked and with
+# Python-level delivery deferred (_blocked_signals, _interrupted), so an
+# interrupt cannot fall between "marker created" and "owner tracks it", or in
+# the middle of the cleanup. A deferred signal is re-raised afterwards
+# (KeyboardInterrupt, or SystemExit(128 + signum) for SIGTERM, which wins over
+# a pending SIGINT). Because handlers are process-wide, locks are taken on the
+# main thread only.
+#
+# Inspection (inspect_lock) classifies an existing marker without touching it:
+# absent, unreadable_or_unsafe (not a single-link regular file, oversized),
+# partial_or_unknown (not JSON), legacy_or_unknown, incomplete_identity,
+# invalid_identity, filesystem_requires_operator_fencing (not on a local
+# ext4/xfs/btrfs/tmpfs mount, where PID evidence means nothing),
+# foreign_host, different_or_unknown_boot, foreign_pid_namespace,
+# process_identity_unavailable, owner_alive, and the only two recoverable
+# states: dead_local_process (the PID does not exist) and pid_reused (the PID
+# exists but started at a different time).
+#
+# Recovery (recover_local) is never automatic for CLI and library callers.
+# It is enabled per call (lock(..., recover_dead_local=True)) or for a scope
+# (recovery_policy(True), used by the IDE launchers). Steps:
+#   1. take the separate guard marker <root>/.writer.recovery with the same
+#      O_EXCL protocol, so reclaimers are serialised; the guard itself is never
+#      recovered automatically;
+#   2. snapshot the lock marker, require the owner_id the caller inspected, and
+#      re-check the death evidence;
+#   3. snapshot again and unlink only if inode and bytes are unchanged.
+# While the dead marker exists, no writer (legacy or new) can create it, and
+# every new reclaimer must hold the guard, so nothing can replace the marker
+# between the check and the unlink. lock() then retries the acquisition exactly
+# once; if another writer wins that race, it stops with an error.
 from contextlib import contextmanager, ExitStack
 from contextvars import ContextVar
 import logging
@@ -29,6 +81,7 @@ _LOG = logging.getLogger(__name__)
 
 
 def _text(path):
+    """Stripped file text, or None if it cannot be read."""
     try:
         return Path(path).read_text().strip()
     except OSError:
@@ -36,12 +89,15 @@ def _text(path):
 
 
 def _start_ticks(pid):
+    """Process start time in clock ticks since boot (field 22 of /proc/<pid>/stat), as text."""
     # comm can contain spaces and parentheses; field 22 follows the last ')'.
+    # The split starts at field 3, so field 22 is index 19.
     text = Path(f'/proc/{pid}/stat').read_text()
     return text[text.rindex(')') + 2:].split()[19]
 
 
 def _host_identity():
+    """Identity of this host, boot and PID namespace; the scope in which a PID is meaningful."""
     machine = _text('/etc/machine-id')
     try:
         namespace = os.readlink('/proc/self/ns/pid')
@@ -55,6 +111,7 @@ def _host_identity():
 
 
 def owner_metadata():
+    """Identity record written into a new marker (see the protocol notes above)."""
     try:
         ticks = _start_ticks(os.getpid())
     except (OSError, ValueError, IndexError):
@@ -66,6 +123,7 @@ def owner_metadata():
 
 @contextmanager
 def _blocked_signals():
+    """Critical section: block SIGINT/SIGTERM and defer their Python handlers; nestable."""
     global _CRITICAL_DEPTH, _PENDING_SIGNAL
     if not hasattr(signal, 'pthread_sigmask'):
         raise RuntimeError('Safe writer locking requires POSIX signal masking')
@@ -86,6 +144,7 @@ def _blocked_signals():
 
 
 def _interrupted(signum, frame):
+    """Signal handler: inside a critical section remember the signal (SIGTERM wins), else raise."""
     global _PENDING_SIGNAL
     if _CRITICAL_DEPTH:
         if _PENDING_SIGNAL != signal.SIGTERM:
@@ -97,6 +156,7 @@ def _interrupted(signum, frame):
 
 
 def _same_inode(path, fd):
+    """True if ``path`` (not followed if a symlink) is the file open as ``fd``."""
     try:
         current, held = path.lstat(), os.fstat(fd)
         return (current.st_dev, current.st_ino) == (held.st_dev, held.st_ino)
@@ -106,6 +166,11 @@ def _same_inode(path, fd):
 
 @contextmanager
 def _marker(path):
+    """Own the exclusive marker file ``path`` for the duration of the block.
+
+    Raises FileExistsError if it already exists. Yields the owner metadata
+    written into it. Used for both .writer.lock and the .writer.recovery guard.
+    """
     if threading.current_thread() is not threading.main_thread():
         raise RuntimeError('Writer locks must be acquired on the main Python thread')
     fd = None
@@ -118,6 +183,8 @@ def _marker(path):
                 previous[sig] = signal.signal(sig, _interrupted)
             # Keep the legacy rendezvous path and atomic create semantics.
             fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+        # The marker exists from here on. Write and fsync the identity; until
+        # this completes an inspector sees a partial marker, never a recoverable one.
         metadata = owner_metadata()
         data = (json.dumps(metadata, sort_keys=True) + '\n').encode()
         offset = 0
@@ -160,7 +227,20 @@ def recovery_policy(enabled=False):
 
 @contextmanager
 def lock(root, *, recover_dead_local=None):
-    """Acquire normally; opt-in permits one verified local recovery and one retry."""
+    """Acquire normally; opt-in permits one verified local recovery and one retry.
+
+    Args:
+        root: directory to own; the marker is ``root/.writer.lock``.
+        recover_dead_local: True/False overrides the scoped policy set by
+            :func:`recovery_policy`; None uses it (default strict).
+
+    Yields:
+        the owner metadata written into the marker.
+
+    Raises:
+        RuntimeError if the directory is owned and recovery is disabled,
+        not proven safe, refused, or lost to another writer after recovery.
+    """
     enabled = _RECOVER_DEAD_LOCAL.get() if recover_dead_local is None else recover_dead_local
     if type(enabled) is not bool:
         raise ValueError('recover_dead_local must be a boolean')
@@ -196,7 +276,17 @@ def lock(root, *, recover_dead_local=None):
 
 
 def filesystem(root):
-    """Report Linux mountinfo without inferring local safety from a path prefix."""
+    """Report Linux mountinfo without inferring local safety from a path prefix.
+
+    /proc/self/mountinfo line: "id parent major:minor root mountpoint options
+    [optional...] - fstype source super_options", with octal escapes in the
+    mount point. The mount is the one on the directory's device whose mount
+    point is the directory or its deepest ancestor.
+
+    Returns:
+        dict with mountpoint, type, mount_options, super_options, or
+        ``{'type': 'unknown'}``.
+    """
     root = Path(root).resolve()
     device = root.stat().st_dev
     device_id = f'{os.major(device)}:{os.minor(device)}'
@@ -216,6 +306,7 @@ def filesystem(root):
 
 
 def _snapshot(path):
+    """(fstat, bytes) of a marker, refusing symlinks, non-regular files, hard links and > 8 KiB."""
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     try:
         info = os.fstat(fd)
@@ -230,6 +321,14 @@ def _snapshot(path):
 
 
 def _death_evidence(owner, fs):
+    """Classify a marker owner; returns (state, recoverable).
+
+    Checks run from cheapest to strongest, and the first failing one decides:
+    protocol and complete, well-formed identity; local filesystem; same host,
+    boot and PID namespace (only then is the recorded PID meaningful here);
+    finally the PID itself: absent -> dead_local_process, alive with another
+    start time -> pid_reused (both recoverable), same start time -> owner_alive.
+    """
     required = ('owner_id', 'pid', 'hostname', 'acquired_at', 'boot_id',
                 'machine_id_sha256', 'pid_namespace', 'process_start_ticks')
     if not isinstance(owner, dict) or owner.get('protocol') != PROTOCOL:
@@ -262,6 +361,7 @@ def _death_evidence(owner, fs):
     try:
         ticks = _start_ticks(owner['pid'])
     except FileNotFoundError:
+        # No /proc entry: confirm with signal 0; EPERM means the PID exists.
         try:
             os.kill(owner['pid'], 0)
         except ProcessLookupError:
@@ -277,6 +377,7 @@ def _death_evidence(owner, fs):
 
 
 def inspect_lock(root):
+    """Read-only state of <root>/.writer.lock: state, recoverable, filesystem and owner."""
     path = Path(root) / '.writer.lock'
     fs = filesystem(root)
     try:
@@ -321,6 +422,7 @@ extra guard: they still cannot acquire .writer.lock until its dead owner is remo
 
 
 def main(argv=None):
+    """Operator CLI: ``inspect --out DIR`` or ``recover-local --out DIR --owner ID``; prints JSON."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('action', choices=['inspect', 'recover-local'])
     parser.add_argument('--out', type=Path, required=True)

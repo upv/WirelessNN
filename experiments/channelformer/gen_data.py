@@ -5,6 +5,18 @@ Every chunk draws a scenario (channel, delay spread, speed) and simulates
 (rx antenna, layer) slice: despread DMRS LS blocks [2, M] complex64, the true
 effective channel [14, N] as float16 re/im, the nominal SNR and the scenario.
 
+Files per split (``val`` is written first, then ``train``), N = slices = slots·RX·UE·L,
+D DMRS symbols, M = 3·PRB blocks, T symbols, F = 12·PRB subcarriers:
+  <split>_blk.npy   [N, D, M] complex64   ``BlockEstimator.blocks``: LS on the DMRS REs,
+                                          OCC despreading, one value per 4 subcarriers
+  <split>_tgt.npy   [N, T, F, 2] float16  ``sim.true_channel``: the channel the LS
+                                          estimates (used subcarriers, precoding and
+                                          per-layer power scale included), real/imag
+  <split>_snr.npy   [N] float32           nominal SNR per RE and RX antenna, dB
+  <split>_meta.json [N] (channel, delay spread ns or 0, speed km/h)
+  layout.json                             DMRS layout the data (and models) belong to
+The same files feed ``ce_zoo/train.py``.
+
     PYTHONPATH=.:experiments/channelformer python experiments/channelformer/gen_data.py --out data/cf_4x2 --slots 12000 --val-slots 1200
 """
 
@@ -29,6 +41,7 @@ SPEEDS = (3.0, 30.0, 60.0, 120.0)
 
 
 def scenario(rng):
+    """Random (channel, CDL delay spread in ns or None for UMi/UMa, speed in km/h)."""
     ch = str(rng.choice(CHANNELS))
     ds = float(rng.choice(CDL_DS_NS)) if ch.startswith("cdl") else None
     return ch, ds, float(rng.choice(SPEEDS))
@@ -42,6 +55,11 @@ def dmrs_layout(args, dmrs_syms) -> dict:
 
 
 def make_split(out: Path, name: str, n_slots: int, args, seed: int):
+    """Simulate ``n_slots`` slots in chunks of one scenario each and save the split.
+
+    Every chunk builds a new simulator with a seed drawn from ``rng``; every batch of
+    slots in the chunk draws one SNR uniform in [--snr-lo, --snr-hi] dB.
+    """
     rng = np.random.default_rng(seed)
     blks, tgts, snrs, meta = [], [], [], []
     done, chunk_id, t0 = 0, 0, time.time()
@@ -68,6 +86,7 @@ def make_split(out: Path, name: str, n_slots: int, args, seed: int):
                 no = torch.tensor(slot["no"], device=slot["y"].device, dtype=slot["y"].real.dtype)
                 h_blk, _ = est.blocks(slot["y"], no)                 # [B,1,Rx,Tx,S,Nd,M]
                 h = sim.true_channel(slot["h"])                      # [B,1,Rx,Tx,S,sym,N]
+            # Flatten (B, 1, RX, UE, L) into the slice axis: blk [N, D, M], tgt [N, T, F, 2].
             nd, m = h_blk.shape[-2:]
             blk = h_blk.reshape(-1, nd, m).cpu().numpy().astype(np.complex64)
             tgt = h.reshape(-1, h.shape[-2], h.shape[-1])

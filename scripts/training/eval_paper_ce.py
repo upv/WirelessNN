@@ -5,6 +5,17 @@
 
 The paper estimators are trained on UMa (EqDeepRx protocol); UMi, CDL-B and
 CDL-C are out of the training distribution. Writes nmse.json and nmse.png.
+
+Unlike the training script, this measures every estimator inside the full receiver:
+generate_slot() (AWGN, no interference) -> estimate_csi(), on --slots slots per SNR
+in batches of --batch, for each scenario of SCENARIOS. Per estimator e:
+
+    NMSE_e = Σ_batches E_b|ĥ_e − h|² / Σ_batches E_b|h|²,  reported as 10·log10(NMSE_e)
+
+with h the true channel [B, 1, RX, UE, L, T, F] (guards removed, 1/√L layer scale)
+and E_b the mean over one batch (equal batch sizes, so this is the pool mean). The
+calibration ratio errvar_reported_over_measured = mean reported err_var / measured
+MSE; 1 means the error variance handed to the detector is right, > 1 pessimistic.
 """
 
 from __future__ import annotations
@@ -66,6 +77,8 @@ def main() -> int:
             sionna.phy.config.seed = cfg.seed
             torch.manual_seed(cfg.seed)
             np.random.seed(cfg.seed)
+            # Running sums over the batches: squared error and reported error
+            # variance per estimator, and the power of the true channel.
             err = {e: 0.0 for e in cur}
             rep = {e: 0.0 for e in cur}
             pw = 0.0
@@ -73,7 +86,7 @@ def main() -> int:
                 with torch.no_grad():
                     slot = sim.generate_slot(args.batch, snr, 0.0)
                     sim.estimate_csi(slot)
-                h = slot["csi"]["perfect"][0]
+                h = slot["csi"]["perfect"][0]                  # [B, 1, RX, UE, L, T, F]
                 pw += float(h.abs().pow(2).mean())
                 for e in cur:
                     hh, ev = slot["csi"][e]
@@ -90,6 +103,7 @@ def main() -> int:
         torch.cuda.empty_cache()
     (args.out / "nmse.json").write_text(json.dumps(res, indent=2))
 
+    # One panel per scenario; the trained and FIR estimators are drawn thicker.
     fig, axes = plt.subplots(2, 3, figsize=(17, 9.5), sharey=True)
     for ax, (label, r) in zip(axes.ravel(), res.items()):
         for e, v in r["nmse_db"].items():

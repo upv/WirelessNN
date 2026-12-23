@@ -4,6 +4,21 @@
 Prints label coverage and the physical gaps the simulator should reproduce (modulation,
 channel estimation, IRC vs L-MMSE), fits a ridge baseline on the scalar features so a
 model trained on the raw tensors has something to beat, and writes an overview figure.
+
+Labels are working points ``wp_<receiver>``: the per-antenna SNR [dB] where the
+coded BER of that receiver (or channel estimator) reaches 1e-2 on one frozen
+channel, NaN if not reached. Records are (scenario = frozen channel,
+modulation) pairs. The "physical gaps" are paired differences of working
+points whose sign is known in advance:
+
+- higher-order minus lower-order modulation on the same channel (> 0);
+- receiver or estimator minus perfect CSI (> 0, the cost of channel estimation);
+- L-MMSE minus ideal MMSE (the cost of DMRS LS CSI, > 0);
+- L-MMSE minus IRC per IoT bin (≈ 0 without interference, growing with IoT).
+
+The ridge baseline regresses the working point on the stored channel features
+(``nr_ul_sim.dataset.channel_features``) and the scenario parameters, see
+``ridge_baseline``.
 """
 
 from __future__ import annotations
@@ -25,10 +40,12 @@ TARGET_PRIORITY = ("ls_lin", "irc", "lmmse", "perfect")
 
 
 def names(d) -> list[str]:
+    """Label names stored in the dataset (receivers or channel estimators)."""
     return [str(r) for r in d["receivers"]]
 
 
 def pick_target(d) -> str:
+    """Label used for the gaps, figure and weights: first of ``TARGET_PRIORITY`` present."""
     have = set(names(d))
     for cand in TARGET_PRIORITY:
         if cand in have:
@@ -37,10 +54,12 @@ def pick_target(d) -> str:
 
 
 def label(d, receiver: str) -> np.ndarray:
+    """Working point [dB] per record, NaN if not reached."""
     return d[f"wp_{receiver}"]
 
 
 def describe(d) -> list[str]:
+    """Dataset size, channel tensor shape and per label: share reached, mean, std, p5, p95."""
     lines = [
         f"records                {len(d['scenario_id'])}",
         f"distinct channels      {len(np.unique(d['scenario_id']))}",
@@ -72,6 +91,7 @@ def _mod_name(d, code: int) -> str:
 
 
 def _paired_gap(d, target: str, lo_mod: int, hi_mod: int) -> list[float]:
+    """WP(hi_mod) - WP(lo_mod) per scenario where both are reached (first record of each)."""
     gaps = []
     for scenario in np.unique(d["scenario_id"]):
         m = d["scenario_id"] == scenario
@@ -119,6 +139,13 @@ def gaps(d, target: str) -> list[str]:
 
 
 def design_matrix(d) -> tuple[np.ndarray, list[str]]:
+    """Scalar regressors per record and their names.
+
+    Stored channel features, then IoT and IoT² (the interference effect on the
+    WP is not linear in dB), layer / UE / rank counts, speed, delay spread
+    (missing values -> median), number of interferers, bits per symbol, target
+    code rate and a one-hot channel family.
+    """
     delay = d["delay_spread_ns"].copy()
     delay[~np.isfinite(delay)] = np.nanmedian(delay)
     columns = [d["features"][:, i] for i in range(d["features"].shape[1])]
@@ -144,7 +171,15 @@ def design_matrix(d) -> tuple[np.ndarray, list[str]]:
 
 
 def ridge_baseline(d, receiver: str, alpha: float = 1.0, seed: int = 0) -> dict:
-    """Least-squares on the scalar features only, split by channel to avoid leakage."""
+    """Least-squares on the scalar features only, split by channel to avoid leakage.
+
+    A random 20 % of the scenario ids form the test set (every modulation of a
+    channel lands on the same side). Features are standardised with the
+    training mean / std, a constant column is appended and the ridge solution
+    w = (XᵀX + αI)⁻¹ Xᵀy is fitted on the training records (intercept
+    penalised too). ``rmse`` is the test RMSE, ``rmse_mean_predictor`` the
+    test RMSE of predicting the training mean, ``r2`` = 1 - MSE / that MSE.
+    """
     x, names = design_matrix(d)
     y = label(d, receiver)
     keep = np.isfinite(y)
@@ -179,6 +214,8 @@ def ridge_baseline(d, receiver: str, alpha: float = 1.0, seed: int = 0) -> dict:
 
 
 def figure(d, baseline: dict, path: Path, target: str) -> None:
+    """Six panels: label histogram, CSI cost or IRC gain vs IoT, spread per family,
+    Pearson correlation of the regressors, WP vs capacity, ridge prediction."""
     mods = [str(m) for m in d["modulation_names"]]
     chans = [str(c) for c in d["channel_names"]]
     feat = {str(n): d["features"][:, i] for i, n in enumerate(d["feature_names"])}
@@ -285,6 +322,7 @@ def figure(d, baseline: dict, path: Path, target: str) -> None:
 
 
 def main(argv: list[str]) -> int:
+    """Print the summary and write ``analysis.png`` into the dataset directory."""
     outdir = Path(argv[1] if len(argv) > 1 else "dataset/main")
     d = load_dataset(outdir)
 

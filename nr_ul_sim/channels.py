@@ -1,10 +1,29 @@
 """Channel models: 3GPP CDL links and UMi/UMa system-level drops (TR 38.901).
 
-CDL: one independent CDL realisation per transmitter, stacked on the TX axis
-(:class:`IndependentLinkChannel`). UMi/UMa: one Sionna system-level model whose
-topology (UE positions, LoS state, ...) is redrawn for every batch by
-:func:`set_system_topology`. The gNB panel uses the 38.901 element pattern, UEs
-are omnidirectional.
+Second stage of the uplink chain (TX -> channel -> noise/interference -> CE ->
+...). The functions here build Sionna channel models that return a channel
+impulse response ``(a, tau)``; the simulator wraps them in Sionna
+``GenerateOFDMChannel(..., normalize_channel=True)``, which samples the CIR on
+every FFT bin and OFDM symbol, ``h [B, 1, RX, UE, A, T, Nfft]``, and scales
+each (batch, UE) link to unit average energy per RE, E|h|² = 1 averaged over
+RX antennas, UE antennas, symbols and all FFT bins. Path loss and shadow
+fading of UMi/UMa are therefore normalised away per link; only the
+small-scale structure (delay/angle spread, K-factor, LoS state) remains.
+
+CDL (38.901 7.7.1): :func:`build_cdl_links` builds one Sionna ``CDL`` model
+per transmitter with the configured delay spread and a fixed UE speed;
+:class:`IndependentLinkChannel` draws them independently and stacks them on
+the TX axis, so co-scheduled UEs (or interferers) see independent channels.
+
+UMi / UMa (38.901 7.2-7.6): :func:`build_system_level_channel` builds one
+Sionna system-level model for all transmitters; :func:`set_system_topology`
+draws a new single-sector drop (UE positions, indoor state, velocities) for
+every batch element, from which the LoS state and the large-scale parameters
+(delay spread, angle spreads, ...) follow.
+
+Antenna panels (:func:`make_array`, 38.901 7.3): the gNB uses the 38.901
+element pattern, dual-polarised cross elements from 2 ports on; UEs are
+omnidirectional. The same builders serve the serving UEs and the interferers.
 """
 
 from __future__ import annotations
@@ -14,6 +33,8 @@ from sionna.phy.channel import ChannelModel
 
 from .parameters import SimConfig
 
+# Ports -> (rows, columns, polarisation, polarisation type) of a uniform panel;
+# a dual-polarised element counts as two ports, so ports = rows · cols · pols.
 _ARRAY_LAYOUT = {
     1: (1, 1, "single", "V"),
     2: (1, 1, "dual", "cross"),
@@ -29,6 +50,7 @@ def make_array(num_ant: int, carrier_frequency: float, *, bs: bool):
     """38.901 antenna array with 1, 2, 4, 8, 16, 32 or 64 ports (gNB: 38.901 pattern, UE: omni).
 
     64 ports = 4 x 8 dual-polarized cross panel, the usual 64T64R gNB.
+    Element spacing is Sionna's default (in wavelengths at ``carrier_frequency``).
     """
     from sionna.phy.channel.tr38901 import AntennaArray
 
@@ -46,7 +68,14 @@ def make_array(num_ant: int, carrier_frequency: float, *, bs: bool):
 
 
 class IndependentLinkChannel(ChannelModel):
-    """Independent CDL realizations, stacked on the TX axis."""
+    """Independent CDL realizations, stacked on the TX axis.
+
+    Each link is a single-transmitter Sionna channel model. Calling the
+    container calls every link in order (one random draw per link) and
+    concatenates path coefficients ``a [B, 1, RX, 1, A, paths, time]`` on the
+    TX axis (dim 3) and delays ``tau [B, 1, 1, paths]`` on dim 2, giving the
+    layout of a single model with ``len(links)`` transmitters.
+    """
 
     def __init__(self, links):
         super().__init__()
@@ -64,7 +93,12 @@ class IndependentLinkChannel(ChannelModel):
 
 
 def build_cdl_links(cfg: SimConfig, num_tx: int):
-    """``num_tx`` independent CDL links with the configured delay spread and speed."""
+    """``num_tx`` independent CDL links with the configured delay spread and speed.
+
+    Uplink direction (UE transmits, gNB receives). The CDL cluster delays are
+    scaled to ``cfg.delay_spread``; the UE speed is fixed (min = max), so the
+    Doppler spread is f_D = v · f_c / c.
+    """
     from sionna.phy.channel.tr38901 import CDL
 
     letter = {"cdl-b": "B", "cdl-c": "C", "cdl-d": "D"}[cfg.channel]
@@ -88,7 +122,12 @@ def build_cdl_links(cfg: SimConfig, num_tx: int):
 
 
 def build_system_level_channel(cfg: SimConfig):
-    """Sionna UMi / UMa model; call :func:`set_system_topology` before generating."""
+    """Sionna UMi / UMa model; call :func:`set_system_topology` before generating.
+
+    ``o2i_model`` selects the 38.901 outdoor-to-indoor penetration loss model;
+    path loss and shadow fading are off by default (and, with the per-link
+    channel normalisation of the simulator, do not change the received SNR).
+    """
     from sionna.phy.channel.tr38901 import UMa, UMi
 
     kwargs = dict(
@@ -108,7 +147,15 @@ def build_system_level_channel(cfg: SimConfig):
 
 
 def set_system_topology(channel_model, cfg: SimConfig, batch_size: int, num_ut: int) -> None:
-    """Draw a new single-sector drop of ``num_ut`` UEs for every batch element."""
+    """Draw a new single-sector drop of ``num_ut`` UEs for every batch element.
+
+    Sionna's ``gen_single_sector_topology`` places the UEs randomly in one
+    sector of the scenario (38.901 Table 7.2-1 geometry) with speed
+    ``cfg.speed_mps``; ``set_topology`` then draws the LoS state and the
+    large-scale parameters of every link. Topology tensors are (re)allocated
+    only when ``(batch_size, num_ut)`` changes; the last allocation is
+    remembered in ``channel_model._nrul_alloc``.
+    """
     from sionna.phy.channel import gen_single_sector_topology
 
     key = (batch_size, num_ut)

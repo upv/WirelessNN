@@ -1,4 +1,10 @@
-"""Train on channel-grouped shards and select the best validation checkpoint."""
+"""Train on channel-grouped shards and select the best validation checkpoint.
+
+Training stage of the MIMO64 laboratory. Each saved shard is one optimizer
+step on ``receiver.losses`` (settings.LOSS: channel NMSE, or the bit BCE after
+CE -> LMMSE -> LLRs). The checkpoint with the lowest mean validation loss is
+kept as RUN/training/<id>/best.pt and RUN/latest_training.json points to it.
+"""
 
 import random
 import uuid
@@ -16,7 +22,14 @@ from wp_study.physics import environment
 
 
 def train_epoch(net, optimizer, root, records, epoch):
-    """One deterministic shuffle, one optimizer update per saved shard."""
+    """One deterministic shuffle, one optimizer update per saved shard.
+
+    The shard order is a Python ``random.Random(SEED + epoch)`` shuffle;
+    gradients are clipped to a global L2 norm of 1 before every Adam step.
+
+    Returns:
+        Mean training loss over the shards of this epoch.
+    """
     net.train()
     ordered_records = list(records)
     random.Random(S.SEED + epoch).shuffle(ordered_records)
@@ -102,6 +115,8 @@ def train():
             write_json(output / "history.json", history)
             print(metrics, flush=True)
 
+            # Keep the strictly best validation epoch; write-then-rename so a
+            # crash never leaves a partial best.pt.
             if validation_loss < best_validation_loss:
                 best_validation_loss = validation_loss
                 checkpoint_data = dict(

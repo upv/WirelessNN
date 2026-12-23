@@ -10,6 +10,24 @@ trained on ``H.npy`` has to beat.
     pipe = RidgePipeline.fit(data)
     pipe.save("models/ridge")
     pred = RidgePipeline.load("models/ridge").predict(data, "lmmse")
+
+Place in the project: downstream of the link simulation. ``nr_ul_sim.dataset``
+labels each frozen channel with its working point (SNR where coded BER =
+target) per detection key; this module predicts that label from scalars only.
+
+Model per detection key ``r`` (column ``wp_<r>`` of the dataset):
+
+    x = [(z - mean) / std, 1],    wp_hat = x · w_r,
+    w_r = (Xᵀ X + α I)^-1 Xᵀ y
+
+``z`` holds the stored channel features (``dataset.FEATURE_NAMES``), the
+scenario scalars of ``SCENARIO_FEATURES`` and a one-hot of the channel family.
+``mean``/``std`` come from the training rows; the bias column is part of the
+penalised design (α also shrinks the intercept). Rows with a censored label
+(NaN working point) are dropped per key. The train/test split holds out whole
+scenarios (channel realisations), so the modulations of one channel never
+straddle it; α is chosen from ``ALPHA_GRID`` on an inner scenario split of
+the training rows.
 """
 
 from __future__ import annotations
@@ -23,6 +41,8 @@ import numpy as np
 
 from .dataset import load_dataset
 
+# (description, column name): the column name is the key into ``design_matrix``'s
+# lookup and the feature name stored with the model; the first entry is unused.
 SCENARIO_FEATURES = (
     ("iot_db", "iot_db"),
     ("iot_db2", "iot_db^2"),
@@ -40,6 +60,13 @@ ALPHA_GRID = (1e-3, 1e-2, 0.1, 1.0, 10.0, 100.0)
 
 def design_matrix(data: dict[str, np.ndarray], *, delay_fill: float | None = None
                   ) -> tuple[np.ndarray, list[str], float]:
+    """Raw (unstandardised) design matrix ``[N, n_features]`` and column names.
+
+    ``N`` = records. Columns: the stored channel features, the scenario scalars,
+    one ``is_<channel>`` indicator per channel family. The delay spread is
+    undefined (NaN) for UMi/UMa; it is filled with ``delay_fill``, by default the
+    median of the finite values of ``data``. Returns ``(x, names, delay_fill)``.
+    """
     delay = np.asarray(data["delay_spread_ns"], dtype=float).copy()
     if delay_fill is None:
         finite = delay[np.isfinite(delay)]
@@ -71,6 +98,7 @@ def design_matrix(data: dict[str, np.ndarray], *, delay_fill: float | None = Non
 
 
 def _channel_split(scenario: np.ndarray, fraction: float, seed: int) -> np.ndarray:
+    """Boolean test mask holding out ``round(fraction · n_scenarios)`` (>= 1) whole scenarios."""
     channels = np.unique(scenario)
     rng = np.random.default_rng(seed)
     n_test = max(1, int(round(len(channels) * fraction)))
@@ -79,6 +107,7 @@ def _channel_split(scenario: np.ndarray, fraction: float, seed: int) -> np.ndarr
 
 
 def _metrics(y: np.ndarray, pred: np.ndarray) -> dict[str, float]:
+    """Error statistics of ``pred - y`` [dB]: RMSE, MAE, R², bias, 90th percentile of |error|."""
     resid = pred - y
     rmse = float(np.sqrt(np.mean(resid**2)))
     mae = float(np.mean(np.abs(resid)))
@@ -94,6 +123,7 @@ def _metrics(y: np.ndarray, pred: np.ndarray) -> dict[str, float]:
 
 
 def _solve(x: np.ndarray, y: np.ndarray, alpha: float) -> np.ndarray:
+    """Ridge normal equations, w = (Xᵀ X + α I)^-1 Xᵀ y (α added to the whole diagonal)."""
     xtx = x.T @ x
     xtx.flat[:: xtx.shape[0] + 1] += alpha
     return np.linalg.solve(xtx, x.T @ y)
@@ -101,6 +131,12 @@ def _solve(x: np.ndarray, y: np.ndarray, alpha: float) -> np.ndarray:
 
 @dataclass
 class RidgePipeline:
+    """Standardisation, one ridge weight vector per detection key, and the split.
+
+    ``weights[r]`` is ``[n_features + 1]`` (standardised features, then the
+    intercept); ``mean``/``std`` are ``[n_features]``.
+    """
+
     feature_names: list[str]
     receivers: list[str]
     channel_names: list[str]
@@ -120,12 +156,19 @@ class RidgePipeline:
         test_fraction: float = 0.2,
         seed: int = 0,
     ) -> "RidgePipeline":
+        """Fit every detection key of ``data["receivers"]``.
+
+        ``alpha=None`` picks α from ``ALPHA_GRID`` by the RMSE on an inner 20 %
+        scenario hold-out of the training rows, then refits on all of them.
+        """
         x_raw, names, delay_fill = design_matrix(data)
         receivers = [str(r) for r in data["receivers"]]
         scenario = np.asarray(data["scenario_id"])
         test = _channel_split(scenario, test_fraction, seed)
         train = ~test
 
+        # Standardise with the training statistics (constant columns keep std 1)
+        # and append the bias column: x [N, n_features + 1].
         mean = x_raw[train].mean(0)
         std = x_raw[train].std(0)
         std[std == 0] = 1.0
@@ -134,6 +177,7 @@ class RidgePipeline:
         weights: dict[str, np.ndarray] = {}
         alphas: dict[str, float] = {}
         for receiver in receivers:
+            # Censored labels (not reached within the SNR range) are NaN and dropped.
             y = np.asarray(data[f"wp_{receiver}"], dtype=float)
             keep = np.isfinite(y)
             inner_test = _channel_split(scenario[train & keep], 0.2, seed + 1)
@@ -169,17 +213,20 @@ class RidgePipeline:
         )
 
     def transform(self, data: dict[str, np.ndarray]) -> np.ndarray:
+        """Standardised design matrix with bias column, ``[N, n_features + 1]``."""
         x_raw, names, _ = design_matrix(data, delay_fill=self.delay_fill)
         if names != self.feature_names:
             raise ValueError(f"feature mismatch: {names} != {self.feature_names}")
         return np.column_stack([(x_raw - self.mean) / self.std, np.ones(len(x_raw))])
 
     def predict(self, data: dict[str, np.ndarray], receiver: str) -> np.ndarray:
+        """Predicted working point [dB] of detection key ``receiver``, ``[N]``."""
         if receiver not in self.weights:
             raise KeyError(f"no model for {receiver}; have {self.receivers}")
         return self.transform(data) @ self.weights[receiver]
 
     def evaluate(self, data: dict[str, np.ndarray]) -> dict[str, Any]:
+        """Train/test metrics per key on the stored scenario split, test also per modulation."""
         scenario = np.asarray(data["scenario_id"])
         test_ids = set(self.split["test_scenario_ids"])
         test = np.array([s in test_ids for s in scenario])
@@ -201,6 +248,11 @@ class RidgePipeline:
         return out
 
     def coefficients(self) -> list[dict[str, Any]]:
+        """Weights per key, standardised and per raw unit.
+
+        Undoing the standardisation, ``wp = w_0' + Σ_i (w_i / std_i) z_i`` with
+        intercept ``w_0' = w_0 - Σ_i w_i mean_i / std_i``.
+        """
         rows = []
         for receiver, w in self.weights.items():
             intercept = float(w[-1] - np.sum(w[:-1] * self.mean / self.std))

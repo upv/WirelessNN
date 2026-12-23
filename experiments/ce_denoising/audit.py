@@ -1,4 +1,11 @@
 """Aggregate sampling/calibration facts without exporting individual channel records."""
+# (The docstring above is also the --help text, so the module notes are comments.)
+#
+# sampling.csv: requested vs measured SNR/INR, noise calibration, channel power,
+# speeds, interferer counts and delay spreads; coverage.csv: record counts per
+# parameter value; error_components.csv: the LS error on the test split split into
+# noise, interference and interpolation parts (LS is linear, see generate.py), the
+# remainder being cross terms.
 import argparse
 import json
 from pathlib import Path
@@ -39,6 +46,8 @@ def audit(root, outdir):
             if m['split'] != 'test' or m['iot_db'] != iot:
                 continue
             with np.load(root/'records'/m['id']/'sample.npz', allow_pickle=False) as z:
+                # h_ls - h = h_ls_noise + h_ls_interference + (h_ls_clean - h): the MSE of
+                # each part, and total minus their sum = the cross terms.
                 terms = [float(np.mean(abs(z[k])**2)) for k in ('h_ls_noise','h_ls_interference')]
                 terms.append(float(np.mean(abs(z['h_ls_clean']-z['h_true'])**2)))
                 total = float(np.mean(abs(z['h_ls']-z['h_true'])**2))

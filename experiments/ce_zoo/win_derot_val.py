@@ -6,6 +6,14 @@ and put back afterwards (the "delay removed before the window" rows of the READM
 
     PYTHONPATH=.:experiments/ce_zoo python experiments/ce_zoo/win_derot_val.py \
         --data data/stand_r2 data/stand_r1 --dmrs 0,5,10
+
+Mean-delay derotation: a channel with mean delay τ has the phase slope -2π·Δf·τ per
+subcarrier. It is estimated from the lag-1 block correlation (``slope``), removed from
+the LS blocks with e^{-j·slope·(4m + 1)} (block m at its pilot centroid 4m + 1), and put
+back on the estimate with e^{+j·slope·k}, k = 0 .. F-1. The window then sees a channel
+centred near zero delay, so a fractional mean delay leaks less outside it. Timing
+offsets (seeded, uniform in ±400 ns) are applied to input and target as in
+``train.evaluate``. Prints the overall NMSE and the NMSE of the SNR bins -10, 10, 20, 30 dB.
 """
 import argparse
 import math
@@ -25,6 +33,8 @@ def slope(blk):
 
 
 def run(net, blk, tgt, snr, dev, tau=None, derot=False, bs=1024):
+    """Pooled NMSE [dB] of ``net`` on all slices and in 4 SNR bins, optionally with timing
+    offsets ``tau`` [N] (seconds) and mean-delay derotation around the estimator."""
     err = np.zeros(len(blk)); pw = np.zeros(len(blk))
     for i in range(0, len(blk), bs):
         b = blk[i:i + bs].to(torch.complex64)

@@ -7,6 +7,21 @@ Round one showed a quadratic ridge edging out the boosted trees, so the models
 here either widen that basis, boost its residual, or replace it with a net.
 The classifier targets the records round one had to drop: those whose working
 point never crosses the BER target below snr_max.
+
+Features, target, folds and metrics are those of train_wp_models.py (imported from
+it): the "scenario+H" feature set, wp_lmmse_ce [dB] as the main target, 5-fold
+GroupKFold by scenario_id and out-of-fold (OOF) predictions. Models:
+
+    ridge_poly2 / 3        ridge on all degree-2 / degree-3 monomials of the features
+    lgbm_tuned             larger LightGBM (more, deeper trees, slower learning rate)
+    mlp_torch              TorchMLP, Huber loss on the standardised target
+    boosted_ridge          quadratic ridge, then gradient-boosted trees on its residual
+    blend_poly2_lgbm_mlp   unweighted mean of poly2, lgbm_tuned and mlp_torch
+
+Reachability classifier: label 1 when wp_status_<estimator> is "not_reached";
+LightGBM with the same grouped folds, scored by ROC AUC, accuracy at p = 0.5 and
+the Brier score mean((p − label)²). OOF predictions and probabilities are saved in
+oof_predictions.npz.
 """
 
 from __future__ import annotations
@@ -40,7 +55,15 @@ from train_wp_models import ALPHA_GRID, N_SPLITS, SEED, build_features, metrics
 
 
 class TorchMLP(BaseEstimator, RegressorMixin):
-    """Plain residual-free MLP with standardised inputs and target."""
+    """Plain residual-free MLP with standardised inputs and target.
+
+    Linear -> BatchNorm -> SiLU -> Dropout per hidden layer, one linear output.
+    Inputs are standardised with the training mean / std (zero std -> 1) and the
+    target as (y − mean) / std; the loss is Huber with δ = 1 on that standardised
+    target (quadratic within one standard deviation of the working point, linear
+    beyond, so a few badly labelled records do not dominate). AdamW with a
+    one-cycle learning rate; seeded, so a fit is reproducible.
+    """
 
     def __init__(self, hidden=(512, 256, 128), epochs=300, lr=2e-3, batch_size=512,
                  weight_decay=1e-4, dropout=0.05, seed=SEED):
@@ -83,6 +106,7 @@ class TorchMLP(BaseEstimator, RegressorMixin):
             perm = torch.randperm(len(xt), generator=gen)
             for i in range(0, len(perm), self.batch_size):
                 idx = perm[i:i + self.batch_size]
+                # BatchNorm needs at least two rows in training mode.
                 if len(idx) < 2:
                     continue
                 opt.zero_grad()
@@ -112,6 +136,7 @@ class BoostedRidge(BaseEstimator, RegressorMixin):
         self.seed = seed
 
     def fit(self, x, y):
+        # Trees fitted on y − ridge(x) on the same training rows (in-sample residual).
         self.linear_ = make_pipeline(
             PolynomialFeatures(self.degree, include_bias=False),
             StandardScaler(),
@@ -144,6 +169,7 @@ class AverageBlend(BaseEstimator, RegressorMixin):
 
 
 def round2_models() -> dict[str, object]:
+    """Fresh, unfitted round-2 regressors by name (the blend reuses three of them)."""
     poly2 = make_pipeline(
         PolynomialFeatures(2, include_bias=False), StandardScaler(), RidgeCV(alphas=ALPHA_GRID)
     )
@@ -169,6 +195,7 @@ def round2_models() -> dict[str, object]:
 
 
 def oof_predict(model, x, y, groups):
+    """Out-of-fold predictions with GroupKFold by channel realisation, and seconds."""
     pred = np.full(y.shape, np.nan)
     t0 = time.perf_counter()
     for tr, te in GroupKFold(n_splits=N_SPLITS).split(x, y, groups):
@@ -217,7 +244,7 @@ def main(argv: list[str]) -> int:
     best_name = min(results, key=lambda k: results[k]["rmse"])
     print(f"\nbest round-2 model: {best_name}  RMSE {results[best_name]['rmse']:.2f} dB")
 
-    # --- winner across all five estimators ----------------------------------- #
+    # --- winner across every channel estimator of the dataset ----------------- #
     log += ["", f"=== {best_name} on every channel estimator ===",
             f"{'estimator':18s} {'n':>6s} {'RMSE':>6s} {'MAE':>6s} {'R2':>6s} {'p90|e|':>7s} {'<=2dB':>6s}"]
     per_estimator = {}
@@ -237,6 +264,7 @@ def main(argv: list[str]) -> int:
     log += ["", "=== reachability classifier: P(working point never reached below snr_max) ===",
             f"{'estimator':18s} {'pos%':>6s} {'AUC':>6s} {'acc':>6s} {'brier':>6s}"]
     print("\n" + log[-2])
+    # On all records (also those without a working point): x_all, not x.
     reach = {}
     for est_name in estimators:
         label = (np.asarray(data[f"wp_status_{est_name}"]) == "not_reached").astype(int)
@@ -285,6 +313,8 @@ def main(argv: list[str]) -> int:
 
 def figure(out, results, per_estimator, reach, y, pred, resid, data, keep,
            mod_names, best, oof) -> None:
+    """Six panels: OOF RMSE per model, best model per estimator, reachability AUC,
+    prediction vs truth, residual histogram and absolute-error CDF of every model."""
     fig, axes = plt.subplots(2, 3, figsize=(19, 11))
     model_names = list(results)
 

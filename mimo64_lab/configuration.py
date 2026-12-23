@@ -1,4 +1,9 @@
-"""Validate run settings and prepare the local output directory."""
+"""Validate run settings and prepare the local output directory.
+
+Turns ``settings.py`` into the frozen data contract RUN/spec.json shared by
+dataset generation, training and evaluation, owns the RUN directory checks,
+and assigns every channel drop to the train/val/test split.
+"""
 
 import json
 from collections import defaultdict
@@ -11,7 +16,16 @@ from wp_study.core import DEFAULT, config, plan, read_json, write_json
 
 
 def specification():
-    """Build the saved dataset contract; smoke deliberately overrides sweep knobs."""
+    """Build the saved dataset contract; smoke deliberately overrides sweep knobs.
+
+    Fixed geometry: 64 RX ports, 16 PRB (F = 192 used subcarriers) on a
+    256-bin FFT, scenario 2UE4L (two UEs with two layers each), LS front end
+    with linear interpolation ("ls_lin") as the classical CE. Smoke: CDL-C,
+    QPSK, 0 dB, three drops, one slot per shard. Large: the sweep of settings.
+
+    Returns:
+        dict(schema, config, snrs, slots) as stored in spec.json.
+    """
     if S.PROFILE not in ("smoke", "large"):
         raise ValueError("PROFILE must be smoke or large")
     smoke = S.PROFILE == "smoke"
@@ -64,7 +78,12 @@ def check_spec(root):
 
 
 def rows_with_split(cfg):
-    """Keep every SNR/modulation of one channel in the same data split."""
+    """Keep every SNR/modulation of one channel in the same data split.
+
+    Yields (plan row, split). Within each channel family the i-th distinct
+    drop goes to "val" if i % 10 == 0, "test" if i % 10 == 1, else "train"
+    (10/10/80 %), so no channel realisation is seen in two splits.
+    """
     # Assignment is by drop, shared across every modulation and SNR of a channel.
     groups = {}
     counts = defaultdict(int)

@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-"""Open this file in an IDE and press Run. No command-line arguments are needed."""
+"""Open this file in an IDE and press Run. No command-line arguments are needed.
+
+IDE front end of ``python -m wp_study``: the settings below are translated
+into the command-line arguments of wp_study.__main__.main, and
+CONFIG_OVERRIDES are applied on top of CONFIG_FILE in a temporary copy.
+"""
 from pathlib import Path
 import os
 import sys
@@ -25,11 +30,13 @@ CONFIG_OVERRIDES = {
 MAX_NEW_SEARCHES = 2
 DEVICE = "cuda"  # cuda (required), cpu, or auto
 GPU_ID = 0  # Physical GPU index exposed to this process as cuda:0
-CPU_THREADS = 2
+CPU_THREADS = 2  # OMP_NUM_THREADS unless already set in the environment
+# Parallel workers: each takes the channel groups with
+# int(channel_id, 16) % SHARD_COUNT == SHARD_INDEX, in its own output directory.
 SHARD_INDEX = 0
 SHARD_COUNT = 1
 MERGE_SOURCES = []  # Example: ["runs/worker0", "runs/worker1"]
-FORCE_TRAIN = False
+FORCE_TRAIN = False  # Refit models even if fewer than train_every new results arrived
 
 BASE_DIRECTORY = Path(__file__).resolve().parent
 

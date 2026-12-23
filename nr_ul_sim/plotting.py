@@ -2,6 +2,11 @@
 
 ``RECEIVER_STYLE`` gives every receiver and channel estimator its colour,
 marker and label; the report scripts reuse it so figures stay consistent.
+
+Input is the campaign dict of :meth:`nr_ul_sim.simulator.NRUplinkSimulator.run`:
+``{"config": ..., "iot": {iot_db_str: {curve_key: {"snr_db", "ber", "bler",
+"working_point_db", "working_point_bler_db", ...}}}}``. The x axis is the
+per-RX-antenna SNR, i.e. 10·log10(1/N0) with unit average channel energy.
 """
 
 from __future__ import annotations
@@ -41,6 +46,12 @@ DEFAULT_TARGET = {"ber": 0.01, "bler": 0.1}
 
 
 def _style_for(name: str) -> dict:
+    """Matplotlib style of a curve key.
+
+    A joint "<receiver>_<estimator>" key (longest receiver name that matches
+    the prefix) gets the receiver's colour, the estimator's marker and the
+    label "Receiver / Estimator"; unknown keys are drawn black.
+    """
     if name in RECEIVER_STYLE:
         return RECEIVER_STYLE[name]
     # receiver_estimator keys of a joint sweep
@@ -55,6 +66,7 @@ def _style_for(name: str) -> dict:
 
 
 def _title(cfg: dict[str, Any]) -> str:
+    """Figure title: channel, modulation, UEs × rank, RX antennas, speed."""
     return (
         f"NR PUSCH UL  {cfg['channel'].upper()}  {cfg['modulation'].upper()}  "
         f"{cfg['num_ue']} UE × rank {cfg['rank']}  "
@@ -63,6 +75,7 @@ def _title(cfg: dict[str, Any]) -> str:
 
 
 def _curve_names(campaign: dict[str, Any]) -> list[str]:
+    """Curve keys of every IoT level, in first-seen order."""
     seen: list[str] = []
     for curves in campaign["iot"].values():
         for name in curves:
@@ -72,6 +85,11 @@ def _curve_names(campaign: dict[str, Any]) -> list[str]:
 
 
 def _plot_metric(ax, curves: dict[str, Any], metric: str, mark_wp: bool) -> None:
+    """Semilog BER or BLER curves; a dashed vertical line marks each working point.
+
+    Values are clipped to [1e-12, 1] so that zero-error points stay on the log
+    axis (drawn at 1e-12).
+    """
     for name in curves:
         res = curves[name]
         if metric not in res:
@@ -86,6 +104,7 @@ def _plot_metric(ax, curves: dict[str, Any], metric: str, mark_wp: bool) -> None
 
 
 def _style_axis(ax, ylabel: str, iot: str, target: float | None) -> None:
+    """Labels, grid, legend and the horizontal target line of one panel."""
     ax.set_xlabel("Per-antenna SNR [dB]")
     ax.set_ylabel(ylabel)
     ax.set_title(f"IoT = {iot} dB")
@@ -125,6 +144,8 @@ def plot_working_points(campaign: dict[str, Any], outfile: str | Path, metric: s
     x = np.arange(len(iot_levels))
     n_rx = max(len(names), 1)
     width = 0.8 / n_rx
+    # Grouped bars: group = IoT level, bar i offset by (i − (n − 1)/2) · width
+    # around the group centre. A curve without a working point is NaN (no bar).
     fig, ax = plt.subplots(figsize=(max(6.4, 1.8 * len(iot_levels)), 4.8))
     for i, name in enumerate(names):
         style = _style_for(name)

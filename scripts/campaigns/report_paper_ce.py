@@ -5,6 +5,22 @@
 
 Reads <dir>/nmse/nmse.json, <dir>/campaigns/{ce,incm}/*/*.json and
 <models>/train_meta.json; writes <dir>/REPORT.md and figures.
+
+The report is built top to bottom as a list of Markdown lines; each input that
+is missing simply drops its section:
+
+1. a fixed table of what was taken from EqDeepRx (arXiv:2602.11834) and
+   A-MMSE (arXiv:2506.00452) and how it was adapted to 68-PRB PUSCH;
+2. training: validation NMSE from ``train_meta.json``;
+3. NMSE in the simulator from ``eval_paper_ce.py``:
+   NMSE = Σ|Ĥ - H|² / Σ|H|² over all slots, in dB, best realisable bold;
+4. link level with IRC: working points WP (per-antenna SNR where the coded
+   BER reaches 1e-2, and BLER 0.1) and the channel-estimation loss
+   CE loss = WP(estimator) - WP(perfect CSI) of the same campaign and IoT,
+   i.e. on the same slots. Medians are over the cells where both working
+   points were found; "not reached" counts the cells where perfect CSI found
+   one and the estimator did not, so it shows what the median leaves out;
+   then the INCM (interference covariance) comparison.
 """
 
 from __future__ import annotations
@@ -30,14 +46,16 @@ OLD = ["ls_nn", "ls_lin", "ls_lin_time_avg", "lmmse_exp", "ls_hard_window", "ls_
 CAMP_EST = ["ls_lin", "ls_soft_window", "lmmse_exp", "ls_fir", "denoise_nn", "lmmse_data", "lmmse_data_1d", "a_mmse", "ra_a_mmse"]
 CH = ["uma", "umi", "cdl-b", "cdl-c"]
 MODS = ["qpsk", "qam16", "qam64"]
-CFGS = [("1", "1"), ("2", "1"), ("2", "2")]
+CFGS = [("1", "1"), ("2", "1"), ("2", "2")]  # (number of UEs, rank per UE)
 
 
 def label(e):
+    """Display name of an estimator (falls back to its key)."""
     return RECEIVER_STYLE.get(e, {}).get("label", e)
 
 
 def f(v, nd=1):
+    """Format a value in dB; ``n/r`` (not reached) for ``None`` or NaN."""
     return "n/r" if v is None or (isinstance(v, float) and np.isnan(v)) else f"{v:.{nd}f}"
 
 
@@ -114,6 +132,11 @@ for p in sorted((D / "campaigns").glob("*/*/*.json")):
 if camps:
     add("## 4. Link level: IRC working point (68 PRB)\n")
     add(f"{len(camps)} campaigns. Working point: SNR at BER = 1e-2 (and BLER = 0.1); loss relative to perfect CSI on the same slots.\n")
+    # CE loss per (campaign, IoT) cell: w - p at BER 1e-2 into ``loss``,
+    # wb - pb at BLER 0.1 into ``loss_b``, only when both working points exist.
+    # Each value is filed under the estimator alone and under (estimator,
+    # group) for every group the cell belongs to (channel, modulation, UE
+    # config, IoT), so one pass fills every column of table 4.1.
     loss = collections.defaultdict(list)
     loss_b = collections.defaultdict(list)
     rows = []
@@ -150,7 +173,7 @@ if camps:
         miss = sum(1 for row in rows if row[5][CAMP_EST.index(e)] is None and row[4] is not None)
         add(f"| {label(e)} | " + " | ".join(cells) + f" | {miss}/{len(rows)} |")
     add("")
-    # figure: loss boxplot
+    # Box plot of the BER-based loss per estimator (whiskers 1.5 IQR, no outliers).
     fig, ax = plt.subplots(figsize=(10, 4.2))
     data = [loss[e] for e in CAMP_EST if loss[e]]
     labs = [label(e) for e in CAMP_EST if loss[e]]
@@ -173,6 +196,9 @@ if camps:
         add(f"| {ch} | {mod} | {cfg} | {iot:g} | {f(p)} | " + " | ".join(("**" + f(v) + "**") if v is not None and v == best else f(v) for v in vals) + " |")
     add("")
 
+    # INCM campaigns: working points of IRC with three interference
+    # covariances (true, wideband DMRS residual, per-2-PRB residual with OAS
+    # shrinkage) for three estimators, plus L-MMSE as the no-IRC reference.
     inc = [(k, v) for k, v in camps.items() if k.startswith("incm_")]
     if inc:
         add("### 4.3 Interference covariance for IRC (16QAM, 1 interferer)\n")

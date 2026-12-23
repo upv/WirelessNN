@@ -19,8 +19,17 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))  # repository root
 
 from nr_ul_sim.dataset import pack_dataset
 
+# The module docstring doubles as the usage message printed on wrong arguments.
+
 
 def merge(dst: Path, shards: list[Path]) -> Path:
+    """Merge the shard runs into ``dst`` and pack it; returns the packed dataset path.
+
+    Shards are visited in sorted path order, so for a duplicate
+    (scenario_id, modulation) the record of the first shard wins. The merged
+    ``meta.jsonl`` is sorted by (scenario_id, modulation_code); the first
+    ``dataset_config.json`` found is copied.
+    """
     (dst / "channels").mkdir(parents=True, exist_ok=True)
     seen: set[tuple[int, str]] = set()
     lines: list[str] = []

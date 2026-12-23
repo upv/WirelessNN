@@ -1,17 +1,24 @@
-"""Run a small end-to-end dataset demonstration from an IDE."""
+"""Run a small end-to-end dataset demonstration from an IDE.
+
+Under one lock on OUTPUT it chains the other launchers on a tiny configuration
+(one CDL-C drop, 1UE1L, 16QAM, 8 RX antennas, 4 PRB, 64-point FFT): channel
+bank -> dataset -> channel statistics, then runs debug_sample on every record
+and plots equalized versus transmitted symbols (dataset_preview.png) with a
+JSON summary (demo_summary.json).
+"""
 from pathlib import Path
 
 BASE = Path(__file__).resolve().parent
-DEVICE = "cuda"
+DEVICE = "cuda"  # cuda or cpu
 OUTPUT = BASE / "runs/denoiserx_demo"
-SNRS_DB = [-5., 5.]
-BATCH_SIZE = 2
-
+SNRS_DB = [-5., 5.]  # One dataset record and one preview panel per SNR.
+BATCH_SIZE = 2  # Slots per record.
 
 RECOVER_DEAD_LOCAL_LOCK = False  # Opt in only for verified dead local v2 owners.
 
 
 def _run():
+    """Run the demonstration; the child launchers are reconfigured through their module settings."""
     import json
     import numpy as np
     import matplotlib.pyplot as plt
@@ -40,6 +47,7 @@ def _run():
         statistics.CHANNELS, statistics.OUTPUT = channels.OUTPUT, root / "statistics"
         statistics.EXISTING_OUTPUT = "archive"
         statistics.run()
+        # Record i is SNRS_DB[i]: one channel and one modulation, records in SNR order.
         rows = []
         fig, axes = plt.subplots(1, len(SNRS_DB), figsize=(5 * len(SNRS_DB), 4), squeeze=False)
         debug = None
@@ -73,7 +81,11 @@ def _run():
 
 
 def run():
-    """Apply the explicit IDE recovery setting only for this invocation."""
+    """Apply the explicit IDE recovery setting only for this invocation.
+
+    The child launchers apply their own RECOVER_DEAD_LOCAL_LOCK, so it is set
+    to this file's value for the run and restored afterwards, even on error.
+    """
     from wp_study.locking import recovery_policy
     import run_generate_channels_ide as channels
     import run_generate_denoiserx_dataset_ide as dataset

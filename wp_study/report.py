@@ -1,4 +1,18 @@
-"""Standalone English HTML report and CSV exports."""
+"""Standalone English HTML report and CSV exports.
+
+:func:`report` is called after every finished search and at the end of each
+stage. It rebuilds, from results/*.json and model_status.json:
+
+* ``working_points.csv``: one line per finished row with status, WP and the
+  confidence bracket [wp_lower_db, wp_upper_db];
+* ``csi_penalty.csv``: paired CSI penalty WP(ls_lin) − WP(perfect) in dB for
+  every (channel, modulation) where both searches are ``measured``. Both rows
+  replay the same saved channel with the same per-SNR random streams;
+* ``summary.png`` and ``report.html`` (the figure is embedded as base64, so the
+  page is self-contained): WP versus measured RMS delay spread, histogram of
+  the CSI penalty, BLER curves with intervals for the first channel, model
+  selection tables and the list of failed jobs.
+"""
 from collections import Counter
 import csv
 import html
@@ -11,6 +25,7 @@ from .models import records
 
 
 def report(root, cfg):
+    """Write the CSV exports, summary.png and report.html; returns the report path."""
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
@@ -24,6 +39,7 @@ def report(root, cfg):
         writer.writerow(fields+["wp_lower_db", "wp_upper_db"])
         for r in rows:
             writer.writerow([r.get(k) for k in fields]+r["wp_interval_db"])
+    # Pair the perfect-CSI and LS-CSI results of the same channel and modulation.
     pairs = {}
     for r in rows:
         pairs.setdefault((r["channel_id"], r["modulation"]), {})[r["estimator"]] = r
@@ -50,6 +66,8 @@ def report(root, cfg):
     if deltas:
         axes[1].hist([r[2] for r in deltas], bins=min(15, len(deltas)))
     axes[1].set(xlabel="LS WP − perfect CSI WP [dB]", ylabel="Paired channels", title="Practical CSI penalty")
+    # Third panel: BLER versus SNR of every estimator on the first channel and
+    # modulation; the x range is zoomed around the probed segments that cross the target.
     window = []
     if rows:
         first = rows[0]
