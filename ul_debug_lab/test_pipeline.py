@@ -262,12 +262,11 @@ def test_ide_entry_replay_and_gallery(tmp_path):
     assert (generated.output / "slot_000/trace.npz").is_file()
 
 
-def test_irc_matches_existing_simulator(slot, monkeypatch):
+def test_irc_matches_existing_simulator(slot):
     import nr_ul_sim.simulator as simulator
 
     cfg, tx, capture, useful, y = slot
-    monkeypatch.setattr(simulator, "_select_device", lambda: torch.device("cpu"))
-    sim = simulator.NRUplinkSimulator(cfg)
+    sim = simulator.NRUplinkSimulator(replace(cfg, device="cpu"))
     with torch.no_grad():
         trace = process(tx, cfg, capture, useful, y)
         slot_data = dict(y=y, no=capture.noise_var, h_int=None, iot_db=0.0)

@@ -36,12 +36,9 @@ def simulator(cfg, row):
         modulation=row["modulation"], num_prb=cfg["num_prb"], fft_size=cfg["fft_size"],
         carrier_frequency=cfg["carrier_frequency"], subcarrier_spacing_khz=cfg["subcarrier_spacing_khz"],
         delay_spread_ns=row["delay_spread_ns"], speed_kmh=row["speed_kmh"],
-        dmrs_additional_position=cfg["dmrs_additional_position"], seed=row["seed"], tx_power_norm="per_ue")
-    sim = FrozenChannelSimulator(sim_cfg, dataset_version=2)
-    required = os.environ.get("WP_STUDY_DEVICE", "auto")
-    if required in ("cuda", "cpu") and sim.device.type != required:
-        raise RuntimeError(f"Requested {required}, but the simulator selected {sim.device}; stopping instead of falling back")
-    return sim
+        dmrs_additional_position=cfg["dmrs_additional_position"], seed=row["seed"], tx_power_norm="per_ue",
+        device=os.environ.get("WP_STUDY_DEVICE", "auto"))
+    return FrozenChannelSimulator(sim_cfg, dataset_version=2)
 
 
 def rt_cir(cfg, row, sim):

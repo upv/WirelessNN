@@ -44,15 +44,30 @@ from .pusch import build_transmitter
 from .receivers import build_receivers, effective_channel
 
 
-def _select_device() -> torch.device:
-    """CUDA when it actually works (a tensor can be allocated), else the CPU."""
+def _cuda_error() -> str | None:
+    """Why CUDA cannot be used (``None`` when a tensor can be allocated on it)."""
     try:
-        if torch.cuda.is_available():
-            torch.zeros(1, device="cuda")
-            return torch.device("cuda")
-    except Exception:
-        pass
-    return torch.device("cpu")
+        if not torch.cuda.is_available():
+            return "torch.cuda.is_available() is False"
+        torch.zeros(1, device="cuda")
+    except Exception as exc:
+        return f"{type(exc).__name__}: {exc}"
+    return None
+
+
+def _select_device(requested: str = "auto") -> torch.device:
+    """The device for ``SimConfig.device``.
+
+    ``auto``: CUDA when it actually works (a tensor can be allocated), else the
+    CPU. ``cpu``: always the CPU. ``cuda``: CUDA, or ``RuntimeError`` rather
+    than a silent fallback.
+    """
+    if requested == "cpu":
+        return torch.device("cpu")
+    error = _cuda_error()
+    if requested == "cuda" and error is not None:
+        raise RuntimeError(f"device='cuda' requested but CUDA is unusable ({error})")
+    return torch.device("cuda" if error is None else "cpu")
 
 
 class NRUplinkSimulator:
@@ -68,7 +83,7 @@ class NRUplinkSimulator:
         import sionna.phy
         from sionna.phy.channel import ApplyOFDMChannel, GenerateOFDMChannel
 
-        self.device = _select_device()
+        self.device = _select_device(cfg.device)
         sionna.phy.config.device = "cuda:0" if self.device.type == "cuda" else "cpu"
         sionna.phy.config.seed = cfg.seed
         torch.manual_seed(cfg.seed)

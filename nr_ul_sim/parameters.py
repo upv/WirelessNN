@@ -115,6 +115,7 @@ IOT_COV_INFO = {
     "incm_oas": "DMRS residual covariance per band with OAS shrinkage (EqDeepRx), per subcarrier",
 }
 TX_POWER_NORMS = ("per_ue", "per_layer")
+DEVICES = ("auto", "cpu", "cuda")
 DEFAULT_DELAY_SPREAD = {
     "cdl-b": 100e-9,
     "cdl-c": 300e-9,
@@ -315,6 +316,9 @@ class SimConfig:
     target_ber: float = 0.01               # working point: SNR where BER crosses this
     target_bler: float = 0.1               # BLER working point
     seed: int = 42
+    # "auto": CUDA when usable, else CPU. "cpu" / "cuda": exactly that device;
+    # "cuda" raises instead of falling back when CUDA cannot be used.
+    device: str = "auto"
     # --- UMi / UMa drops -----------------------------------------------------------
     o2i_model: str = "low"
     enable_pathloss: bool = False
@@ -326,6 +330,7 @@ class SimConfig:
         self.iot_cov = self.iot_cov.lower()
         self.tx_power_norm = self.tx_power_norm.lower()
         self.ce_time_interp = self.ce_time_interp.lower()
+        self.device = self.device.lower()
         self.receivers = tuple(canonicalize_receiver_name(r) for r in self.receivers)
         self.channel_estimators = tuple(
             canonicalize_estimator_name(e) for e in self.channel_estimators
@@ -350,6 +355,8 @@ class SimConfig:
             raise ValueError(f"iot_cov must be one of {IOT_COV_METHODS}")
         if self.tx_power_norm not in TX_POWER_NORMS:
             raise ValueError(f"tx_power_norm must be one of {TX_POWER_NORMS}")
+        if self.device not in DEVICES:
+            raise ValueError(f"device must be one of {DEVICES}, got {self.device!r}")
         if self.ce_time_interp not in ("linear", "avg"):
             raise ValueError("ce_time_interp must be 'linear' or 'avg'")
         if self.ce_soft_noise_mode not in ("outside", "thermal"):

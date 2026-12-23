@@ -28,6 +28,7 @@ def test_delay_window_matches_simulator(snr):
     blk = h_blk.reshape(-1, shape[-2], shape[-1])
     for mode in ("hard", "soft"):
         net = DelayWindow(mode=mode, dmrs=tuple(est.dmrs_syms), nd=shape[-2], n_sym=est.num_sym)
+        net = net.to(blk.device)
         out = estimate_slices(net, blk)
         ref = slot["csi"][f"ls_{mode}_window"][0].reshape(out.shape).to(out.dtype)
         rel = (out - ref).abs().pow(2).mean() / ref.abs().pow(2).mean()
