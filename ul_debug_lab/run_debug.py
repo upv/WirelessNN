@@ -49,6 +49,7 @@ class DebugRun:
 def profile(name, estimators, receivers):
     if name not in ("smoke", "wider"):
         raise ValueError("PROFILE must be smoke or wider")
+
     wide = name == "wider"
     cfg = SimConfig(
         num_prb=16 if wide else 4,
@@ -74,9 +75,11 @@ def configure(device, seed):
         raise ValueError("DEVICE must be cpu or cuda")
     if device == "cuda" and not torch.cuda.is_available():
         raise RuntimeError("CUDA requested but unavailable; select cpu explicitly")
+
     sionna.phy.config.device = "cuda:0" if device == "cuda" else "cpu"
     sionna.phy.config.seed = seed
     torch.manual_seed(seed)
+
     # Small CPU experiments suffer from excessive BLAS/torch thread overhead.
     if device == "cpu":
         torch.set_num_threads(min(4, torch.get_num_threads()))
@@ -88,6 +91,7 @@ def aggregate(rows):
     for row in rows:
         key = (row["comparison"], row["snr_db"])
         grouped.setdefault(key, []).append(row)
+
     result = []
     for (name, snr), group in grouped.items():
         attempts = sum(r["tb_attempts"] for r in group)
@@ -149,17 +153,20 @@ def run(
         or set(receivers) - {"zf", "lmmse", "mr", "irc_real"}
     ):
         raise ValueError("Choose CE names and receivers zf/lmmse/mr/irc_real")
+
     configure(device, S.SEED)
     selected_checkpoints = {
         name: path for name, path in S.CHECKPOINTS.items() if name in estimators
     }
     register_checkpoints(selected_checkpoints)
+
     root = new_output(output_root or S.OUTPUT_ROOT)
     write_json(root / "runtime.json", runtime_metadata(device, selected_checkpoints))
     if mode == "ota_snapshot":
         from ul_debug_lab.ota import render_ota
 
         return render_ota(source, root, show_gallery)
+
     cfg, snrs, batch_size = profile(profile_name or S.PROFILE, estimators, receivers)
     if mode == "generate":
         tx = build_transmitter(cfg)
@@ -182,6 +189,7 @@ def run(
         inputs = [(Path(source), None)]
     else:
         raise ValueError("MODE must be generate, replay, measured, or ota_snapshot")
+
     rows = []
     for slot_index, (path, snr) in enumerate(inputs):
         slot_root = root / f"slot_{slot_index:03d}"
@@ -207,6 +215,8 @@ def run(
         save_capture(slot_root / "capture", capture, cfg)
 
         # 2. CP removal and actual FFT. Inspect useful_iq, fft_grid here.
+        # useful_iq: [B, RX, T, Nfft]
+        # fft_grid:  [B, 1, RX, T, Nfft]
         useful_iq, fft_grid = demodulate(capture, cfg.fft_size)
         verify_numpy_demodulator(capture, cfg.fft_size, fft_grid)
 

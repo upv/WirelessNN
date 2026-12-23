@@ -4,6 +4,25 @@ What changed in the code and the documentation, newest first. Campaign results a
 collected in [docs/RESULTS.md](docs/RESULTS.md); the current model limitations are in
 [docs/MODEL.md](docs/MODEL.md#known-limitations).
 
+## 2026-12-22 — explicit simulator device
+
+- `SimConfig.device` / `--device`: `auto` (default, unchanged behaviour: CUDA when it
+  works, else the CPU), `cpu` (always the CPU, also on a GPU machine) or `cuda`
+  (raises instead of falling back to the CPU).
+- `wp_study`, and through it `denoiserx_lab` and `mimo64_lab`, pass the requested
+  device to the simulator. A CPU run in a process that has already initialised CUDA
+  no longer stops with "Requested cpu, but the simulator selected cuda".
+- Tests: a root `conftest.py` restores `WP_STUDY_DEVICE` and `CUDA_VISIBLE_DEVICES`
+  after every test, `tests/test_ce_zoo_windows.py` moves the model to the data's
+  device, `tests/test_device.py` covers the device selection.
+
+## 2026-12-22 — readable processing steps
+
+- Receiver, waveform, interference and laboratory pipelines now separate stages
+  with blank lines and name the tensor layout of each operation.
+- Comments describe the meaning of each transform. Numerical behaviour is
+  unchanged.
+
 ## 2026-12-07 — debugging in VS Code
 
 - `.vscode/launch.json`: open the repository in VS Code, pick a configuration in Run and

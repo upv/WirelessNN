@@ -40,12 +40,19 @@ class ExtraCovarianceLMMSE:
         self.r_int = r_int
 
     def __call__(self, y, h, s, precision=None, **kwargs):
+        """Equalize with S = N0 I + CE error, plus the stored interference covariance.
+
+        y: [B, T, F, RX] or Sionna detector layout
+        h: channel in detector layout
+        s: [..., RX, RX] noise-plus-CE covariance
+        """
         r = self.r_int
         if torch.is_tensor(r):
             r = r.to(device=s.device, dtype=s.dtype)
             # [B, rx, rx] wideband or [B, num_sc, rx, rx] per subcarrier
             r = r.reshape(r.shape[0], *([1] * (s.ndim - r.ndim)), *r.shape[1:])
             s = s + r
+
         return lmmse_equalizer(y, h, s, whiten_interference=True, precision=precision)
 
 
@@ -62,14 +69,23 @@ def _precoding_w(transmitter):
 
 
 def effective_channel(h, guard_carriers, w=None, scale: float = 1.0):
-    """True H on used subcarriers, times codebook W if present and the layer power scale."""
-    h = strip_guard_subcarriers(h, guard_carriers)
+    """True H on used subcarriers, times codebook W if present and the layer power scale.
+
+    h: [B, 1, RX, UE, A, T, Nfft] frequency-domain channel on the FFT grid.
+    returns [B, 1, RX, UE, L, T, F] after guard removal, precoding and power scale.
+    """
+    # Drop unused FFT bins; the receiver only sees allocated subcarriers.
+    h = strip_guard_subcarriers(h, guard_carriers)  # [B, 1, RX, UE, A, T, F]
+
     if w is not None:
-        h = h.permute(0, 1, 3, 5, 6, 2, 4)
-        h = torch.matmul(h, w)
-        h = h.permute(0, 1, 5, 2, 6, 3, 4)
+        # Move TX ports to the last axis, apply codebook W, restore Sionna order.
+        h = h.permute(0, 1, 3, 5, 6, 2, 4)  # [B, 1, UE, T, F, RX, A]
+        h = torch.matmul(h, w)  # [B, 1, UE, T, F, RX, L]
+        h = h.permute(0, 1, 5, 2, 6, 3, 4)  # [B, 1, RX, UE, L, T, F]
+
     if scale != 1.0:
         h = h * scale
+
     return h
 
 
@@ -124,40 +140,57 @@ class PuschRx:
         self.tb_decoder = TBDecoder(transmitter._tb_encoder)
 
     def estimate(self, y, no, name: str | None = None):
-        """``(h_hat, err_var)`` of one DMRS estimator (default: the first non-perfect one)."""
+        """``(h_hat, err_var)`` of one DMRS estimator (default: the first non-perfect one).
+
+        y:     [B, 1, RX, T, Nfft] received FFT grid
+        h_hat: [B, 1, RX, UE, L, T, F] estimate on used subcarriers
+        """
         if name is None:
             name = next((n for n in self.estimators if n != "perfect"), None)
             if name is None:
                 raise ValueError("no DMRS estimator configured")
+
         estimator = self.estimators[name]
         if estimator is None:
             raise ValueError("perfect CSI is the true channel, not a DMRS estimator")
+
         if not torch.is_tensor(no):
             no = torch.tensor(no, device=y.device, dtype=y.real.dtype)
+
         if name in ANTENNA_CHUNKED and y.shape[2] > ANTENNA_CHUNK:
             # Sionna's LMMSE interpolator holds [pilots x subcarriers] matrices for
             # every receive antenna; its prior is time x frequency only, so the
             # antennas are independent and can be estimated in groups.
-            parts = [estimator(y[:, :, a:a + ANTENNA_CHUNK], no)
-                     for a in range(0, y.shape[2], ANTENNA_CHUNK)]
-            h_hat = torch.cat([h for h, _ in parts], 2)
+            parts = [
+                estimator(y[:, :, a : a + ANTENNA_CHUNK], no)
+                for a in range(0, y.shape[2], ANTENNA_CHUNK)
+            ]
+            h_hat = torch.cat([h for h, _ in parts], 2)  # concatenate RX groups
             err_var = parts[0][1]
             if err_var.shape[2] > 1:
                 err_var = torch.cat([e for _, e in parts], 2)
         else:
             h_hat, err_var = estimator(y, no)
+
         if name == "ls_lin_time_avg" and len(self.dmrs_syms) > 1:
             # Sionna averages the estimates of all DMRS symbols but keeps the
             # single-symbol error variance; the average of n independent
             # estimates has 1/n of it.
             err_var = err_var / len(self.dmrs_syms)
+
         return h_hat, err_var
 
     def decode(self, y, h_hat, err_var, no, name: str):
-        """Equalise and demap with receiver ``name``, then LDPC-decode: transport-block bits."""
-        llr = self.detectors[name](y, h_hat, err_var, no)
-        llr = self.layer_demapper(llr)
-        b_hat, _crc = self.tb_decoder(llr)
+        """Equalise and demap with receiver ``name``, then LDPC-decode: transport-block bits.
+
+        y:     [B, 1, RX, T, Nfft]
+        h_hat: [B, 1, RX, UE, L, T, F]
+        returns [B, UE, TB_bit]
+        """
+        # LinearDetector: preprocess -> equalize -> max-log demap -> data LLRs.
+        llr = self.detectors[name](y, h_hat, err_var, no)  # [B, UE, L, data_RE * Qm]
+        llr = self.layer_demapper(llr)  # [B, UE, coded_bit]
+        b_hat, _crc = self.tb_decoder(llr)  # [B, UE, TB_bit]
         return b_hat
 
 

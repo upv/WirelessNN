@@ -172,27 +172,44 @@ def search(probe, cfg):
     elif a["bler"] <= target or b["bler"] >= target:
         status = "uncertain"
     else:
-        while hi-lo > cfg["snr_tolerance"]:
-            mid = (lo+hi)/2
+        # Bisection on the measured BLER until the SNR bracket is tighter than the tolerance.
+        while hi - lo > cfg["snr_tolerance"]:
+            mid = (lo + hi) / 2
             if evaluate(mid)["bler"] > target:
                 lo = mid
             else:
                 hi = mid
+
     ordered = [points[k] for k in sorted(points)]
     x = np.array([p["snr_db"] for p in ordered])
+    # Monotone nonincreasing fit of BLER versus SNR; interpolation gives the working point.
     y = IsotonicRegression(increasing=False).fit_transform(x, [p["bler"] for p in ordered])
     crossing = np.where((y[:-1] > target) & (y[1:] <= target))[0]
     estimate = None
     if len(crossing):
         i = crossing[0]
-        estimate = float(x[i] + (x[i+1]-x[i])*(y[i]-target)/(y[i]-y[i+1]))
+        estimate = float(x[i] + (x[i + 1] - x[i]) * (y[i] - target) / (y[i] - y[i + 1]))
+
     above = [p["snr_db"] for p in ordered if p["interval"][0] > target]
     below = [p["snr_db"] for p in ordered if p["interval"][1] < target]
     bounds = [max(above) if above else None, min(below) if below else None]
     if status is None:
-        status = "measured" if (None not in bounds and 0 < bounds[1]-bounds[0] <= cfg["max_wp_interval_db"] and estimate is not None) else "uncertain"
+        status = (
+            "measured"
+            if (
+                None not in bounds
+                and 0 < bounds[1] - bounds[0] <= cfg["max_wp_interval_db"]
+                and estimate is not None
+            )
+            else "uncertain"
+        )
     if None not in bounds and bounds[0] >= bounds[1]:
         status = "nonmonotone"
-    return dict(status=status, wp_snr_db=estimate, wp_interval_db=bounds,
-                confidence_method="95% Bonferroni simultaneous per-UE Wilson approximation; monotone BLER assumed",
-                points=ordered)
+
+    return dict(
+        status=status,
+        wp_snr_db=estimate,
+        wp_interval_db=bounds,
+        confidence_method="95% Bonferroni simultaneous per-UE Wilson approximation; monotone BLER assumed",
+        points=ordered,
+    )
