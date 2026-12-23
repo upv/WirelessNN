@@ -28,10 +28,14 @@ each paper are listed in the model docstrings in `models.py`; the main ones:
 - DenoiseRx: depthwise-separable 13-tap convolutions (filter type not given in the paper);
   only the channel-estimation part of EqDeepRx, followed by fixed linear interpolation.
 - Delay windows (`DelayWindow`): the same computation as `nr_ul_sim/windowed_ce.py`
-  (window -1..+3 us, soft threshold 1.5), bit-identical with one receive antenna
-  (`tests/test_ce_zoo_windows.py`). With several antennas the simulator's soft window
-  averages tap power over them; here each slice is estimated alone. `train.py` evaluates
-  them once and writes a checkpoint with the error-variance table, no training.
+  (window -1..+3 us, soft threshold 1.5). With one receive antenna the hard window
+  matches the simulator; the soft window matches while the outside-window median
+  stays above the thermal LS floor `err_var / M`
+  (`tests/test_ce_zoo_windows.py`). The simulator raises the soft floor to that
+  thermal value, and the zoo slice cannot, because its input carries no noise
+  variance. With several antennas the simulator's soft window averages tap power
+  over them; here each slice is estimated alone. `train.py` evaluates them once
+  and writes a checkpoint with the error-variance table, no training.
 - LMMSE (`LmmseExp`): frequency interpolation with an exponential delay prior of fixed
   spread (default 300 ns), noise level from second differences of neighbouring blocks,
   linear in time. The simulator's `lmmse_exp` knows the noise variance and the channel

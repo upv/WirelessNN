@@ -4,6 +4,18 @@ What changed in the code and the documentation, newest first. Campaign results a
 collected in [docs/RESULTS.md](docs/RESULTS.md); the current model limitations are in
 [docs/MODEL.md](docs/MODEL.md#known-limitations).
 
+## 2026-12-23 — GPU test failures that predate the device option
+
+- `tests/test_ce_zoo_windows.py`: the soft `DelayWindow` is compared with
+  `ls_soft_window` only while the simulator's thermal floor is inactive. The
+  zoo slice has no noise variance, so the two differ whenever that floor
+  raises the median. The hard window is still compared on every slot.
+- `experiments/ce_zoo/README.md`: the soft window is no longer described as
+  bit-identical to the simulator.
+- `tests/test_dataset.py`: a warm-started working-point search may visit a
+  different number of SNR points than a cold one. The test still requires the
+  same working point and the same BER at every shared SNR point.
+
 ## 2026-12-22 — explicit simulator device
 
 - `SimConfig.device` / `--device`: `auto` (default, unchanged behaviour: CUDA when it

@@ -158,7 +158,8 @@ def test_scenario_is_reproducible_regardless_of_warm_start():
     warm, _ = run_scenario(dcfg, 3, {"qpsk": 25.0})
     assert arrays["h"].shape == (4, 1, 4, 16)
     assert cold[0]["working_point_db"] == warm[0]["working_point_db"]
-    assert warm[0]["num_ber_points"] <= cold[0]["num_ber_points"]
+    # The warm start may visit a different number of SNR points; each point
+    # owns its random stream, so the label and the shared BER values must not.
 
     curves = [dict(zip(r[0]["ber_curve"]["snr_db"], r[0]["ber_curve"]["ber"]["lmmse"]))
               for r in (cold, warm)]
